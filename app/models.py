@@ -872,3 +872,145 @@ class UserProgress(models.Model):
 
     def __str__(self):
         return f"User {self.user_id} — Atom {self.atom_id}: {self.score_percentage}%"
+
+
+# ----------- Breneo AI (Conversational Career Intelligence & RAG) -----------
+
+
+class AIConversation(models.Model):
+    """Persistent conversation thread between an authenticated user and Breneo AI."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="ai_conversations",
+    )
+    title = models.CharField(max_length=255, blank=True, default="")
+    language = models.CharField(max_length=16, blank=True, default="ka")
+    is_archived = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        indexes = [
+            models.Index(fields=["user", "-updated_at"]),
+        ]
+
+    def __str__(self):
+        label = self.title or str(self.id)[:8]
+        return f"AIConversation({self.user_id} - {label})"
+
+
+class AIMessage(models.Model):
+    """Single message within an AIConversation (supports both text and voice modes)."""
+
+    ROLE_USER = "user"
+    ROLE_ASSISTANT = "assistant"
+    ROLE_SYSTEM = "system"
+    ROLE_CHOICES = [
+        (ROLE_USER, "User"),
+        (ROLE_ASSISTANT, "Assistant"),
+        (ROLE_SYSTEM, "System"),
+    ]
+
+    INPUT_TEXT = "text"
+    INPUT_VOICE = "voice"
+    INPUT_MODE_CHOICES = [
+        (INPUT_TEXT, "Text"),
+        (INPUT_VOICE, "Voice"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    conversation = models.ForeignKey(
+        AIConversation,
+        on_delete=models.CASCADE,
+        related_name="messages",
+    )
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    content = models.TextField()
+    input_mode = models.CharField(max_length=16, choices=INPUT_MODE_CHOICES, default=INPUT_TEXT)
+    sources = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["conversation", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"AIMessage({self.role}: {self.content[:40]})"
+
+
+class KnowledgeDocument(models.Model):
+    """Extendable structured career & labor-market knowledge base for Breneo AI RAG."""
+
+    CATEGORY_CAREER_PATHWAYS = "career_pathways"
+    CATEGORY_OCCUPATIONS = "occupations"
+    CATEGORY_SKILLS = "skills"
+    CATEGORY_EDUCATION = "education"
+    CATEGORY_COURSES = "courses"
+    CATEGORY_INDUSTRIES = "industries"
+    CATEGORY_LABOR_MARKET = "labor_market"
+    CATEGORY_SALARIES = "salaries"
+    CATEGORY_EMPLOYMENT_STATS = "employment_stats"
+    CATEGORY_CAREER_RESOURCES = "career_resources"
+
+    CATEGORY_CHOICES = [
+        (CATEGORY_CAREER_PATHWAYS, "Career Pathways"),
+        (CATEGORY_OCCUPATIONS, "Occupation Descriptions"),
+        (CATEGORY_SKILLS, "Skills and Competencies"),
+        (CATEGORY_EDUCATION, "Education and Academic Programs"),
+        (CATEGORY_COURSES, "Courses and Certifications"),
+        (CATEGORY_INDUSTRIES, "Industry Information"),
+        (CATEGORY_LABOR_MARKET, "Labor Market Reports"),
+        (CATEGORY_SALARIES, "Salary Information"),
+        (CATEGORY_EMPLOYMENT_STATS, "Employment Statistics"),
+        (CATEGORY_CAREER_RESOURCES, "Career Development Resources"),
+    ]
+
+    LANG_KA = "ka"
+    LANG_EN = "en"
+    LANG_BOTH = "both"
+    LANGUAGE_CHOICES = [
+        (LANG_KA, "Georgian"),
+        (LANG_EN, "English"),
+        (LANG_BOTH, "Bilingual"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=255)
+    category = models.CharField(max_length=64, choices=CATEGORY_CHOICES, db_index=True)
+    content = models.TextField()
+    language = models.CharField(max_length=10, choices=LANGUAGE_CHOICES, default=LANG_KA)
+    source_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="Official or reputable source (e.g. Geostat, Ministry of Economy, World Bank).",
+    )
+    source_url = models.URLField(blank=True, default="")
+    region = models.CharField(max_length=100, blank=True, default="Georgia")
+    reference_period = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Relevant time period for statistics/data (e.g. '2025 Q4', '2026').",
+    )
+    tags = models.JSONField(default=list, blank=True, help_text="Keywords in Georgian/English.")
+    is_verified = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-is_verified", "-updated_at"]
+        indexes = [
+            models.Index(fields=["category", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"[{self.category}] {self.title}"

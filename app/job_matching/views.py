@@ -49,7 +49,10 @@ class _JobMatchView(APIView):
 
 
 class MeJobMatchListView(_JobMatchView):
-    """GET /api/me/job-matches/?scope=georgia|worldwide&limit=9"""
+    """GET /api/me/job-matches/?scope=georgia|worldwide&limit=9.
+
+    The aggregator omits jobs this user has already applied to (snapshot userId).
+    """
 
     def get(self, request):
         scope = request.query_params.get("scope")
@@ -79,7 +82,10 @@ def _csv(raw):
 
 
 class MeJobMatchSearchView(_JobMatchView):
-    """GET /api/me/job-matches/search/ — ranked matches for the current search. 0% is omitted."""
+    """GET /api/me/job-matches/search/ — ranked matches for the current search.
+
+    0% matches and jobs the user already applied to are omitted.
+    """
 
     def get(self, request):
         limit = _parse_limit(request.query_params.get("limit"), default=100)

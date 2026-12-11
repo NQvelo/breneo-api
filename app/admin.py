@@ -49,6 +49,10 @@ from .models import (
     JobNotification,
     Atom,
     UserProgress,
+    SavedJob,
+    AIConversation,
+    AIMessage,
+    KnowledgeDocument,
 )
 
 
@@ -626,3 +630,39 @@ class UserAdmin(BaseUserAdmin):
                 (_("Important dates"), {"fields": ("last_login", "date_joined")}),
             )
         return super().get_fieldsets(request, obj)
+
+# Register SavedJob model so applied jobs are visible in the admin panel
+admin.site.register(SavedJob)
+
+
+@admin.register(KnowledgeDocument)
+class KnowledgeDocumentAdmin(admin.ModelAdmin):
+    list_display = (
+        "title",
+        "category",
+        "language",
+        "region",
+        "reference_period",
+        "is_verified",
+        "is_active",
+        "updated_at",
+    )
+    list_filter = ("category", "language", "is_verified", "is_active", "region")
+    search_fields = ("title", "content", "source_name", "tags")
+    readonly_fields = ("id", "created_at", "updated_at")
+
+
+@admin.register(AIConversation)
+class AIConversationAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "title", "language", "is_archived", "updated_at")
+    list_filter = ("language", "is_archived")
+    search_fields = ("title", "user__username", "user__email")
+    readonly_fields = ("id", "created_at", "updated_at")
+
+
+@admin.register(AIMessage)
+class AIMessageAdmin(admin.ModelAdmin):
+    list_display = ("id", "conversation", "role", "input_mode", "created_at")
+    list_filter = ("role", "input_mode")
+    search_fields = ("content", "conversation__title")
+    readonly_fields = ("id", "created_at")

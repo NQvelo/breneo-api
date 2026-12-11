@@ -1,0 +1,27 @@
+"""URL routing for Breneo AI endpoints."""
+
+from django.urls import path
+
+from app.ai.views import (
+    AIConversationDetailView,
+    AIConversationListCreateView,
+    AIMessageCreateView,
+)
+
+urlpatterns = [
+    path(
+        "conversations/",
+        AIConversationListCreateView.as_view(),
+        name="ai-conversation-list-create",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/",
+        AIConversationDetailView.as_view(),
+        name="ai-conversation-detail",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/messages/",
+        AIMessageCreateView.as_view(),
+        name="ai-message-create",
+    ),
+]

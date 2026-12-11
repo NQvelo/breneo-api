@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 from rest_framework_simplejwt.views import TokenObtainPairView
 from .views import (
     home,
@@ -259,6 +259,9 @@ urlpatterns = [
         AtomSubmitView.as_view(),
         name="atom-submit",
     ),
+
+    # ----------- Breneo AI (Career Intelligence Assistant) -----------
+    path("api/ai/", include("app.ai.urls")),
 ]
 
 
