@@ -2,27 +2,33 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 
 from django.db.models import Count
-from django.http import StreamingHttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from app.ai.exceptions import BreneoAIError
+from app.ai.rate_limit import enforce_user_rate_limit
 from app.ai.serializers import (
     AIConversationCreateSerializer,
     AIConversationDetailSerializer,
     AIConversationListSerializer,
     AIMessageSerializer,
     SendMessageSerializer,
+    TextToSpeechSerializer,
+    VoiceTurnSerializer,
 )
 from app.ai.service import BreneoAIService
+from app.ai.voice import VoiceChatService, get_tts_provider
 from app.models import AIConversation
 
 logger = logging.getLogger(__name__)
@@ -167,3 +173,90 @@ class AIMessageCreateView(APIView):
         response["Cache-Control"] = "no-cache"
         response["X-Accel-Buffering"] = "no"
         return response
+
+
+class AITextToSpeechView(APIView):
+    """POST /api/ai/tts/ — synthesize text into speech audio via configured TTS provider (ElevenLabs)."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = TextToSpeechSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            enforce_user_rate_limit(request.user.id)
+            provider = get_tts_provider()
+            audio_bytes, mime_type = provider.synthesize(
+                serializer.validated_data["text"],
+                language=serializer.validated_data["language"],
+            )
+        except BreneoAIError as exc:
+            logger.warning("Breneo AI TTS error (%s): %s", exc.code, exc)
+            return _error_response(exc)
+
+        response = HttpResponse(audio_bytes, content_type=mime_type)
+        response["Content-Disposition"] = 'inline; filename="breneo-ai.mp3"'
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class AIVoiceTurnView(APIView):
+    """POST /api/ai/conversations/{id}/voice/ — STT + BreneoAIService + optional ElevenLabs TTS."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, conversation_id):
+        conversation = get_object_or_404(
+            AIConversation,
+            id=conversation_id,
+            user=request.user,
+        )
+        serializer = VoiceTurnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        audio_file = serializer.validated_data["audio"]
+        audio_bytes = audio_file.read()
+        if not audio_bytes:
+            return Response(
+                {"error": {"code": "invalid_input", "message": "Uploaded audio file is empty."}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        language = serializer.validated_data.get("language") or None
+        synthesize_audio = serializer.validated_data["synthesize_audio"]
+
+        try:
+            result = VoiceChatService().handle_voice_turn(
+                user=request.user,
+                conversation=conversation,
+                audio_bytes=audio_bytes,
+                filename=getattr(audio_file, "name", "audio.webm") or "audio.webm",
+                language=language,
+                synthesize_audio=synthesize_audio,
+            )
+        except BreneoAIError as exc:
+            logger.warning("Breneo AI voice turn error (%s): %s", exc.code, exc)
+            return _error_response(exc)
+
+        audio_b64 = (
+            base64.b64encode(result.audio_bytes).decode("ascii")
+            if result.audio_bytes is not None
+            else None
+        )
+        return Response(
+            {
+                "conversation_id": str(conversation.id),
+                "transcript": result.transcript,
+                "user_message": AIMessageSerializer(result.ai_payload.user_message).data,
+                "assistant_message": AIMessageSerializer(result.ai_payload.assistant_message).data,
+                "sources": result.ai_payload.sources,
+                "out_of_scope": result.ai_payload.out_of_scope,
+                "audio_base64": audio_b64,
+                "audio_mime_type": result.audio_mime_type,
+            },
+            status=status.HTTP_201_CREATED,
+        )

@@ -7,13 +7,33 @@ the Groq LLM core while sharing the same AIConversation and AIMessage history.
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from app.ai.config import get_ai_setting, get_groq_api_key, get_request_timeout
-from app.ai.exceptions import AIConfigurationError, AIProviderError
+import httpx
+
+from app.ai.config import (
+    get_ai_setting,
+    get_elevenlabs_api_key,
+    get_elevenlabs_model_id,
+    get_elevenlabs_output_format,
+    get_elevenlabs_voice_id,
+    get_groq_api_key,
+    get_request_timeout,
+    get_tts_provider_name,
+)
+from app.ai.exceptions import (
+    AIConfigurationError,
+    AIProviderError,
+    AIRateLimitError,
+    AITimeoutError,
+    AIValidationError,
+)
 from app.ai.service import AIResponsePayload, BreneoAIService
 from app.models import AIConversation, AIMessage
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -87,8 +107,104 @@ class NullTextToSpeechProvider(TextToSpeechProvider):
 
     def synthesize(self, text: str, *, language: str = "ka") -> tuple[bytes, str]:
         raise AIConfigurationError(
-            "No TTS provider configured. Configure BRENEO_AI_TTS_PROVIDER (e.g. ElevenLabs or Google Cloud TTS)."
+            "No TTS provider configured. Set ELEVENLABS_API_KEY (or BRENEO_AI_TTS_PROVIDER=elevenlabs)."
         )
+
+
+def _mime_type_for_output_format(output_format: str) -> str:
+    fmt = (output_format or "").lower()
+    if fmt.startswith("opus"):
+        return "audio/ogg"
+    if fmt.startswith("pcm"):
+        return "audio/pcm"
+    if fmt.startswith("ulaw") or fmt.startswith("alaw"):
+        return "audio/basic"
+    return "audio/mpeg"
+
+
+class ElevenLabsTTSProvider(TextToSpeechProvider):
+    """TTS adapter using ElevenLabs Text-to-Speech REST API (supports Georgian via eleven_v3)."""
+
+    BASE_URL = "https://api.elevenlabs.io/v1/text-to-speech"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        voice_id: str | None = None,
+        model_id: str | None = None,
+        output_format: str | None = None,
+        timeout: float | None = None,
+    ):
+        self._api_key = (api_key if api_key is not None else get_elevenlabs_api_key()).strip()
+        self._voice_id = (voice_id if voice_id is not None else get_elevenlabs_voice_id()).strip()
+        self._model_id = (model_id if model_id is not None else get_elevenlabs_model_id()).strip()
+        self._output_format = (
+            output_format if output_format is not None else get_elevenlabs_output_format()
+        ).strip()
+        self._timeout = timeout if timeout is not None else get_request_timeout()
+
+    def synthesize(self, text: str, *, language: str = "ka") -> tuple[bytes, str]:
+        if not self._api_key:
+            raise AIConfigurationError("ElevenLabs API key is not configured.")
+        if not self._voice_id:
+            raise AIConfigurationError("ElevenLabs voice ID is not configured.")
+
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise AIValidationError("Text to synthesize cannot be empty.")
+
+        mime_type = _mime_type_for_output_format(self._output_format)
+        url = f"{self.BASE_URL}/{self._voice_id}"
+        headers = {
+            "xi-api-key": self._api_key,
+            "Content-Type": "application/json",
+            "Accept": mime_type,
+        }
+        payload = {
+            "text": cleaned,
+            "model_id": self._model_id,
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.75,
+            },
+        }
+        params = {"output_format": self._output_format} if self._output_format else None
+
+        try:
+            response = httpx.post(
+                url,
+                headers=headers,
+                json=payload,
+                params=params,
+                timeout=self._timeout,
+            )
+        except httpx.TimeoutException as exc:
+            raise AITimeoutError("ElevenLabs TTS request timed out.") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("ElevenLabs HTTP transport error: %s", type(exc).__name__)
+            raise AIProviderError("ElevenLabs TTS request failed.") from exc
+
+        if response.status_code in (401, 403):
+            raise AIConfigurationError("ElevenLabs authentication failed.")
+        if response.status_code == 429:
+            raise AIRateLimitError("ElevenLabs rate limit exceeded. Please try again shortly.")
+        if response.status_code >= 400:
+            logger.warning("ElevenLabs TTS failed with status=%s", response.status_code)
+            raise AIProviderError(f"ElevenLabs TTS request failed ({response.status_code}).")
+
+        audio_bytes = response.content or b""
+        if not audio_bytes:
+            raise AIProviderError("Empty audio received from ElevenLabs TTS.")
+        return audio_bytes, mime_type
+
+
+def get_tts_provider() -> TextToSpeechProvider:
+    """Return the configured TTS provider instance."""
+    provider = get_tts_provider_name()
+    if provider == "elevenlabs":
+        return ElevenLabsTTSProvider()
+    return NullTextToSpeechProvider()
 
 
 class VoiceChatService:
@@ -103,7 +219,7 @@ class VoiceChatService:
     ):
         self._ai = ai_service or BreneoAIService()
         self._stt = stt_provider or GroqWhisperSTTProvider()
-        self._tts = tts_provider or NullTextToSpeechProvider()
+        self._tts = tts_provider or get_tts_provider()
 
     def handle_voice_turn(
         self,

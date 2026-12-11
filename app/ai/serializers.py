@@ -87,3 +87,25 @@ class SendMessageSerializer(serializers.Serializer):
                 f"Message exceeds maximum allowed length of {max_chars} characters."
             )
         return cleaned
+
+
+class TextToSpeechSerializer(serializers.Serializer):
+    text = serializers.CharField(trim_whitespace=True)
+    language = serializers.ChoiceField(choices=["ka", "en"], required=False, default="ka")
+
+    def validate_text(self, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("Text cannot be empty.")
+        max_chars = get_max_input_chars()
+        if len(cleaned) > max_chars:
+            raise serializers.ValidationError(
+                f"Text exceeds maximum allowed length of {max_chars} characters."
+            )
+        return cleaned
+
+
+class VoiceTurnSerializer(serializers.Serializer):
+    audio = serializers.FileField()
+    language = serializers.ChoiceField(choices=["ka", "en"], required=False, allow_blank=True, default="")
+    synthesize_audio = serializers.BooleanField(required=False, default=True)

@@ -79,3 +79,28 @@ def get_rate_limit_per_minute() -> int:
         return int(get_ai_setting("BRENEO_AI_RATE_LIMIT_PER_MINUTE", 20))
     except (TypeError, ValueError):
         return 20
+
+
+def get_elevenlabs_api_key() -> str:
+    return str(get_ai_setting("ELEVENLABS_API_KEY", "") or "").strip()
+
+
+def get_elevenlabs_voice_id() -> str:
+    return str(get_ai_setting("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL") or "EXAVITQu4vr4xnSDxMaL").strip()
+
+
+def get_elevenlabs_model_id() -> str:
+    return str(get_ai_setting("ELEVENLABS_MODEL_ID", "eleven_v3") or "eleven_v3").strip()
+
+
+def get_elevenlabs_output_format() -> str:
+    return str(get_ai_setting("ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_128") or "mp3_44100_128").strip()
+
+
+def get_tts_provider_name() -> str:
+    explicit = get_ai_setting("BRENEO_AI_TTS_PROVIDER", None)
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip().lower()
+    if get_elevenlabs_api_key():
+        return "elevenlabs"
+    return "none"

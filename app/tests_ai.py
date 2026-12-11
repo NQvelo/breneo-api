@@ -10,13 +10,26 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from app.ai.client import CompletionResult, GroqLLMClient
-from app.ai.exceptions import AITimeoutError
+from app.ai.exceptions import AIConfigurationError, AIRateLimitError, AITimeoutError
 from app.ai.guardrails import detect_language, run_guardrails
 from app.ai.memory import load_windowed_history
-from app.ai.prompts import ENGLISH_OUT_OF_SCOPE_RESPONSE, GEORGIAN_OUT_OF_SCOPE_RESPONSE
+from app.ai.prompts import (
+    ENGLISH_OUT_OF_SCOPE_RESPONSE,
+    GEORGIAN_OUT_OF_SCOPE_RESPONSE,
+    VOICE_MODE_INSTRUCTIONS,
+    build_system_prompt,
+)
 from app.ai.rag import KnowledgeRetriever, should_retrieve
 from app.ai.service import BreneoAIService
-from app.ai.voice import SpeechToTextProvider, TextToSpeechProvider, VoiceChatService
+from app.ai.voice import (
+    ElevenLabsTTSProvider,
+    GroqWhisperSTTProvider,
+    NullTextToSpeechProvider,
+    SpeechToTextProvider,
+    TextToSpeechProvider,
+    VoiceChatService,
+    get_tts_provider,
+)
 from app.models import (
     AIConversation,
     AIMessage,
@@ -275,4 +288,137 @@ class BreneoAIAPITests(TestCase):
         self.assertEqual(result.audio_mime_type, "audio/mpeg")
         self.assertEqual(result.ai_payload.user_message.input_mode, AIMessage.INPUT_VOICE)
         self.assertEqual(result.ai_payload.assistant_message.input_mode, AIMessage.INPUT_VOICE)
+        self.assertEqual(conv.messages.count(), 2)
+        sent_system_prompt = mock_llm.complete.call_args[0][0][0]["content"]
+        self.assertIn("Voice Conversation Mode", sent_system_prompt)
+
+    def test_build_system_prompt_text_vs_voice_mode(self):
+        text_prompt = build_system_prompt(language_hint="ka", input_mode="text")
+        voice_prompt = build_system_prompt(language_hint="ka", input_mode="voice")
+
+        self.assertIn("Georgian Language Quality", text_prompt)
+        self.assertNotIn(VOICE_MODE_INSTRUCTIONS.strip(), text_prompt)
+        self.assertIn(VOICE_MODE_INSTRUCTIONS.strip(), voice_prompt)
+
+    @patch.object(GroqLLMClient, "stream")
+    def test_streaming_voice_mode_includes_voice_instructions(self, mock_stream):
+        mock_stream.return_value = iter([("გამარჯობა.", "openai/gpt-oss-120b")])
+        self.client.force_authenticate(user=self.user)
+        conv = AIConversation.objects.create(user=self.user)
+
+        resp = self.client.post(
+            f"/api/ai/conversations/{conv.id}/messages/",
+            {"content": "რა უნარები მჭირდება?", "stream": True, "input_mode": "voice"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        b"".join(resp.streaming_content)
+        sent_system_prompt = mock_stream.call_args[0][0][0]["content"]
+        self.assertIn("Voice Conversation Mode", sent_system_prompt)
+
+
+class ElevenLabsTTSTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="nino_tts", email="nino_tts@breneo.ge", password="pw")
+
+    def test_get_tts_provider_selection(self):
+        with override_settings(ELEVENLABS_API_KEY="", BRENEO_AI_TTS_PROVIDER=""):
+            self.assertIsInstance(get_tts_provider(), NullTextToSpeechProvider)
+
+        with override_settings(ELEVENLABS_API_KEY="el-key-123", BRENEO_AI_TTS_PROVIDER=""):
+            self.assertIsInstance(get_tts_provider(), ElevenLabsTTSProvider)
+
+    @patch("app.ai.voice.httpx.post")
+    def test_elevenlabs_provider_synthesize_success(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"ID3_FAKE_MP3"
+        mock_post.return_value = mock_resp
+
+        provider = ElevenLabsTTSProvider(
+            api_key="el-key",
+            voice_id="voice-123",
+            model_id="eleven_v3",
+            output_format="mp3_44100_128",
+        )
+        audio, mime = provider.synthesize("გამარჯობა, რით შემიძლია დაგეხმარო?", language="ka")
+
+        self.assertEqual(audio, b"ID3_FAKE_MP3")
+        self.assertEqual(mime, "audio/mpeg")
+        mock_post.assert_called_once()
+        call_kwargs = mock_post.call_args.kwargs
+        self.assertEqual(call_kwargs["headers"]["xi-api-key"], "el-key")
+        self.assertEqual(call_kwargs["json"]["model_id"], "eleven_v3")
+        self.assertEqual(call_kwargs["params"], {"output_format": "mp3_44100_128"})
+
+    @patch("app.ai.voice.httpx.post")
+    def test_elevenlabs_provider_error_mapping(self, mock_post):
+        provider = ElevenLabsTTSProvider(api_key="el-key", voice_id="voice-123")
+
+        mock_401 = MagicMock(status_code=401)
+        mock_post.return_value = mock_401
+        with self.assertRaises(AIConfigurationError):
+            provider.synthesize("ტესტი")
+
+        mock_429 = MagicMock(status_code=429)
+        mock_post.return_value = mock_429
+        with self.assertRaises(AIRateLimitError):
+            provider.synthesize("ტესტი")
+
+    def test_tts_endpoint_requires_auth_and_returns_503_when_unconfigured(self):
+        unauth = self.client.post("/api/ai/tts/", {"text": "გამარჯობა"}, format="json")
+        self.assertEqual(unauth.status_code, 401)
+
+        self.client.force_authenticate(user=self.user)
+        with override_settings(ELEVENLABS_API_KEY="", BRENEO_AI_TTS_PROVIDER="none"):
+            resp = self.client.post("/api/ai/tts/", {"text": "გამარჯობა"}, format="json")
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.data["error"]["code"], "ai_not_configured")
+
+    @patch("app.ai.voice.httpx.post")
+    def test_tts_endpoint_returns_audio_with_elevenlabs(self, mock_post):
+        mock_resp = MagicMock(status_code=200, content=b"MP3_BYTES")
+        mock_post.return_value = mock_resp
+
+        self.client.force_authenticate(user=self.user)
+        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_TTS_PROVIDER="elevenlabs"):
+            resp = self.client.post(
+                "/api/ai/tts/",
+                {"text": "კარიერული რჩევა", "language": "ka"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "audio/mpeg")
+        self.assertEqual(resp.content, b"MP3_BYTES")
+
+    @patch("app.ai.voice.httpx.post")
+    @patch.object(GroqLLMClient, "complete")
+    @patch.object(GroqWhisperSTTProvider, "transcribe")
+    def test_voice_turn_endpoint_with_elevenlabs(self, mock_transcribe, mock_complete, mock_post):
+        mock_transcribe.return_value = "რა უნარები მჭირდება?"
+        mock_complete.return_value = CompletionResult(
+            content="დაგჭირდება კომუნიკაცია და ანალიტიკური აზროვნება.",
+            model="openai/gpt-oss-120b",
+        )
+        mock_post.return_value = MagicMock(status_code=200, content=b"VOICE_MP3")
+
+        self.client.force_authenticate(user=self.user)
+        conv = AIConversation.objects.create(user=self.user)
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        audio_upload = SimpleUploadedFile("speech.webm", b"WEBM_DATA", content_type="audio/webm")
+        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_TTS_PROVIDER="elevenlabs"):
+            resp = self.client.post(
+                f"/api/ai/conversations/{conv.id}/voice/",
+                {"audio": audio_upload, "language": "ka"},
+                format="multipart",
+            )
+
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.data["transcript"], "რა უნარები მჭირდება?")
+        self.assertEqual(resp.data["audio_mime_type"], "audio/mpeg")
+        self.assertIsNotNone(resp.data["audio_base64"])
         self.assertEqual(conv.messages.count(), 2)

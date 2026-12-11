@@ -6,6 +6,8 @@ from app.ai.views import (
     AIConversationDetailView,
     AIConversationListCreateView,
     AIMessageCreateView,
+    AITextToSpeechView,
+    AIVoiceTurnView,
 )
 
 urlpatterns = [
@@ -23,5 +25,15 @@ urlpatterns = [
         "conversations/<uuid:conversation_id>/messages/",
         AIMessageCreateView.as_view(),
         name="ai-message-create",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/voice/",
+        AIVoiceTurnView.as_view(),
+        name="ai-voice-turn",
+    ),
+    path(
+        "tts/",
+        AITextToSpeechView.as_view(),
+        name="ai-tts",
     ),
 ]

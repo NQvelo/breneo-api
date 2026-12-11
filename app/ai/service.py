@@ -92,6 +92,7 @@ class BreneoAIService:
             conversation=conversation,
             latest_query=guard.cleaned_text,
             language=guard.language,
+            input_mode=input_mode,
         )
 
         result = self._llm.complete(messages)
@@ -169,6 +170,7 @@ class BreneoAIService:
             conversation=conversation,
             latest_query=guard.cleaned_text,
             language=guard.language,
+            input_mode=input_mode,
         )
 
         chunks: list[str] = []
@@ -211,6 +213,7 @@ class BreneoAIService:
         conversation: AIConversation,
         latest_query: str,
         language: str,
+        input_mode: str = AIMessage.INPUT_TEXT,
     ) -> tuple[list[dict[str, str]], list[dict], bool]:
         rag_result = self._retriever.retrieve(latest_query, language=language)
         platform_result = self._platform.build_context(user, latest_query)
@@ -219,6 +222,7 @@ class BreneoAIService:
             rag_context=rag_result.context_text,
             platform_context=platform_result.context_text,
             language_hint=language,
+            input_mode=input_mode,
         )
         history = load_windowed_history(conversation)
         messages = [{"role": "system", "content": system_prompt}, *history]
