@@ -13,10 +13,13 @@ from app.models import (
     Job,
     Profession,
     ProfessionOfUser,
+    SavedCourse,
+    SavedJob,
     SkillScore,
     SkillTestResult,
     UserIndustryProfile,
     UserProfile,
+    UserProgress,
     UserResume,
     UserSkill,
     WorkExperience,
@@ -24,11 +27,31 @@ from app.models import (
 
 _TOKEN_RE = re.compile(r"[\w\u10A0-\u10FF]{2,}", re.U)
 
-_PERSONALIZATION_TRIGGERS = (
-    "my ", "me ", "i ", "fit", "suit", "recommend", "profile", "resume", "cv",
-    "ჩემ", "მე ", "მომიხდ", "შემეფერ", "რეკომენდ", "პროფილ", "უნარებ", "შედეგ",
-    "job", "jobs", "course", "courses", "ვაკანსი", "სამსახურ", "კურს", "პროფესი",
-)
+
+def _extract_bilingual_text(value) -> str:
+    """Return a clean string from a BilingualText dict or plain string."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        ka = str(value.get("ka") or value.get("name_ka") or "").strip()
+        en = str(value.get("en") or value.get("name_en") or "").strip()
+        if ka and en and ka != en:
+            return f"{ka} ({en})"
+        return ka or en
+    return ""
+
+
+def _format_date_range(start_date, end_date, is_current: bool) -> str:
+    start_str = start_date.strftime("%Y-%m") if start_date else ""
+    if is_current:
+        end_str = "Present"
+    elif end_date:
+        end_str = end_date.strftime("%Y-%m")
+    else:
+        end_str = ""
+    if start_str and end_str:
+        return f"{start_str} – {end_str}"
+    return start_str or end_str
 
 
 @dataclass
@@ -46,18 +69,15 @@ class PlatformContextService:
         if not user or not getattr(user, "is_authenticated", False):
             return PlatformContextResult()
 
-        query_lower = (query or "").lower()
         sections: list[str] = []
         sources: list[dict] = []
 
-        # Always include a compact, safe user profile summary when personalized guidance is relevant
-        # or when the user asks about careers/skills/jobs/courses.
-        include_profile = any(trigger in query_lower for trigger in _PERSONALIZATION_TRIGGERS)
-        if include_profile:
-            profile_text = self._get_user_profile_summary(user)
-            if profile_text:
-                sections.append(profile_text)
-                sources.append({"type": "user_profile", "label": "Breneo User Profile & Assessments"})
+        # Always load the authenticated user's own structured profile fresh from DB
+        # so every turn reflects the latest profile state without duplicating it in chat history.
+        profile_text = self._get_user_profile_summary(user)
+        if profile_text:
+            sections.append(profile_text)
+            sources.append({"type": "user_profile", "label": "Breneo User Profile & Assessments"})
 
         tokens = [t.lower() for t in _TOKEN_RE.findall(query or "")][:8]
         user_skill_names = list(
@@ -92,9 +112,13 @@ class PlatformContextService:
     @staticmethod
     def _get_user_profile_summary(user) -> str:
         lines: list[str] = []
+        missing_sections: list[str] = []
+
         full_name = (user.get_full_name() or "").strip()
         if full_name:
             lines.append(f"Name: {full_name}")
+        else:
+            missing_sections.append("Name")
 
         try:
             profile = user.profile
@@ -102,17 +126,68 @@ class PlatformContextService:
             if loc_parts:
                 lines.append(f"Location: {', '.join(loc_parts)}")
             if profile.about_me:
-                lines.append(f"About: {profile.about_me[:300]}")
+                lines.append(f"About / Career Summary: {profile.about_me.strip()[:400]}")
+            else:
+                missing_sections.append("About / Career Summary")
         except UserProfile.DoesNotExist:
+            missing_sections.append("About / Career Summary")
+
+        educations = list(Education.objects.filter(user=user).order_by("-is_current", "-start_date")[:6])
+        if educations:
+            edu_strs = []
+            for e in educations:
+                base = " ".join(p for p in (e.degree_type, f"in {e.major}" if e.major else "") if p).strip()
+                entry = f"{base} at {e.school_name}".strip() if base else e.school_name
+                details = []
+                dr = _format_date_range(e.start_date, e.end_date, e.is_current)
+                if dr:
+                    details.append(dr)
+                if e.gpa is not None:
+                    details.append(f"GPA {e.gpa}")
+                if details:
+                    entry = f"{entry} ({', '.join(details)})"
+                edu_strs.append(entry)
+            lines.append(f"Education: {'; '.join(edu_strs)}")
+        else:
+            missing_sections.append("Education")
+
+        experiences = list(WorkExperience.objects.filter(user=user).order_by("-is_current", "-start_date")[:6])
+        if experiences:
+            exp_strs = []
+            for w in experiences:
+                entry = f"{w.job_title} at {w.company}"
+                details = []
+                if w.job_type:
+                    details.append(w.job_type)
+                if w.location:
+                    details.append(w.location)
+                dr = _format_date_range(w.start_date, w.end_date, w.is_current)
+                if dr:
+                    details.append(dr)
+                if details:
+                    entry = f"{entry} ({', '.join(details)})"
+                exp_strs.append(entry)
+            lines.append(f"Work Experience: {'; '.join(exp_strs)}")
+        else:
+            missing_sections.append("Work Experience")
+
+        try:
+            ind_prof = user.industry_profile
+            if ind_prof.industry_years_json:
+                ind_strs = [f"{k}: {v} yrs" for k, v in list(ind_prof.industry_years_json.items())[:5]]
+                lines.append(f"Industry Experience: {', '.join(ind_strs)}")
+        except UserIndustryProfile.DoesNotExist:
             pass
 
         skills = list(
             UserSkill.objects.filter(user=user)
             .select_related("skill")
-            .values_list("skill__name", flat=True)[:20]
+            .values_list("skill__name", flat=True)[:25]
         )
         if skills:
             lines.append(f"Profile Skills: {', '.join(skills)}")
+        else:
+            missing_sections.append("Skills")
 
         skill_scores = list(
             SkillScore.objects.filter(user=user)
@@ -138,40 +213,68 @@ class PlatformContextService:
                 f"Latest Skill Test Result: {latest_test.final_role} (Score: {latest_test.total_score})"
             )
 
-        educations = list(Education.objects.filter(user=user).order_by("-start_date")[:4])
-        if educations:
-            edu_strs = [
-                f"{e.degree_type} in {e.major} at {e.school_name}".strip()
-                for e in educations
-            ]
-            lines.append(f"Education: {'; '.join(edu_strs)}")
-
-        experiences = list(WorkExperience.objects.filter(user=user).order_by("-start_date")[:5])
-        if experiences:
-            exp_strs = [f"{w.job_title} at {w.company}" for w in experiences]
-            lines.append(f"Work Experience: {'; '.join(exp_strs)}")
-
-        try:
-            ind_prof = user.industry_profile
-            if ind_prof.industry_years_json:
-                ind_strs = [f"{k}: {v} yrs" for k, v in list(ind_prof.industry_years_json.items())[:5]]
-                lines.append(f"Industry Experience: {', '.join(ind_strs)}")
-        except UserIndustryProfile.DoesNotExist:
-            pass
-
+        has_languages = False
+        has_certifications = False
         try:
             resume = user.resume
-            if isinstance(resume.data, dict) and resume.data:
-                headline = resume.data.get("headline")
-                if isinstance(headline, dict):
-                    hl = headline.get("en") or headline.get("ka")
-                    if hl:
-                        lines.append(f"CV Headline: {hl}")
+            data = resume.data if isinstance(resume.data, dict) else {}
+            if data:
+                hl = _extract_bilingual_text(data.get("headline"))
+                if hl:
+                    lines.append(f"CV Headline: {hl}")
+                summary = _extract_bilingual_text(data.get("summary"))
+                if summary:
+                    lines.append(f"CV Summary: {summary[:350]}")
+
+                langs = [_extract_bilingual_text(item) for item in (data.get("languages") or [])]
+                langs = [l for l in langs if l][:10]
+                if langs:
+                    has_languages = True
+                    lines.append(f"Languages: {', '.join(langs)}")
+
+                certs = [_extract_bilingual_text(item) for item in (data.get("certifications") or [])]
+                certs = [c for c in certs if c][:10]
+                if certs:
+                    has_certifications = True
+                    lines.append(f"Certifications: {'; '.join(certs)}")
+
+                projects = [_extract_bilingual_text(item) for item in (data.get("projects") or [])]
+                projects = [p for p in projects if p][:5]
+                if projects:
+                    lines.append(f"CV Projects: {'; '.join(projects)}")
         except UserResume.DoesNotExist:
             pass
 
-        if not lines:
-            return ""
+        if not has_languages:
+            missing_sections.append("Languages")
+        if not has_certifications:
+            missing_sections.append("Certifications")
+
+        saved_jobs = list(
+            SavedJob.objects.filter(user=user).select_related("job").order_by("-saved_at")[:5]
+        )
+        if saved_jobs:
+            lines.append(f"Saved / Interested Jobs: {', '.join(sj.job.title for sj in saved_jobs)}")
+
+        saved_courses = list(
+            SavedCourse.objects.filter(user=user).select_related("course").order_by("-saved_at")[:5]
+        )
+        if saved_courses:
+            lines.append(f"Saved Courses: {', '.join(sc.course.title for sc in saved_courses)}")
+
+        completed_atoms = list(
+            UserProgress.objects.filter(user=user, is_completed=True)
+            .select_related("atom")
+            .order_by("-last_attempted_at")[:8]
+        )
+        if completed_atoms:
+            lines.append(
+                f"Completed Learning Modules: {', '.join(up.atom.title for up in completed_atoms)}"
+            )
+
+        if missing_sections:
+            lines.append(f"Missing/Empty Profile Sections: {', '.join(missing_sections)}")
+
         return "### Authenticated User's Breneo Profile\n" + "\n".join(lines)
 
     @staticmethod

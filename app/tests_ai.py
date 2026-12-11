@@ -34,13 +34,16 @@ from app.models import (
     AIConversation,
     AIMessage,
     Course,
+    Education,
     Job,
     KnowledgeDocument,
     Profession,
     ProfessionOfUser,
     Skill,
     UserProfile,
+    UserResume,
     UserSkill,
+    WorkExperience,
 )
 
 
@@ -422,3 +425,179 @@ class ElevenLabsTTSTests(TestCase):
         self.assertEqual(resp.data["audio_mime_type"], "audio/mpeg")
         self.assertIsNotNone(resp.data["audio_base64"])
         self.assertEqual(conv.messages.count(), 2)
+
+
+class PersonalizedProfileContextTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+        self.user_a = User.objects.create_user(
+            username="nino_a",
+            email="nino_a@breneo.ge",
+            password="secret-password-a",
+            first_name="Nino",
+            last_name="Beridze",
+        )
+        UserProfile.objects.create(
+            user=self.user_a,
+            city="Tbilisi",
+            country_region="Georgia",
+            phone_number="+995599000001",
+            about_me="Backend developer interested in distributed systems.",
+        )
+        Education.objects.create(
+            user=self.user_a,
+            school_name="Tbilisi State University",
+            major="Computer Science",
+            degree_type="Bachelor",
+        )
+        WorkExperience.objects.create(
+            user=self.user_a,
+            job_title="Junior Backend Developer",
+            company="TechGeo",
+            is_current=True,
+        )
+        py_skill, _ = Skill.objects.get_or_create(name="Python")
+        UserSkill.objects.create(user=self.user_a, skill=py_skill, points=10)
+        UserResume.objects.create(
+            user=self.user_a,
+            data={
+                "headline": {"en": "Python Backend Engineer", "ka": "Python ბექენდ დეველოპერი"},
+                "languages": [{"name_en": "Georgian", "name_ka": "ქართული"}, {"name_en": "English C1", "name_ka": "ინგლისური C1"}],
+                "certifications": [{"en": "AWS Cloud Practitioner", "ka": "AWS Cloud Practitioner"}],
+            },
+        )
+
+        self.user_b = User.objects.create_user(
+            username="giorgi_b",
+            email="giorgi_b@breneo.ge",
+            password="secret-password-b",
+            first_name="Giorgi",
+            last_name="Kapanadze",
+        )
+        UserProfile.objects.create(
+            user=self.user_b,
+            city="Batumi",
+            country_region="Georgia",
+            phone_number="+995599000002",
+        )
+        ux_skill, _ = Skill.objects.get_or_create(name="Figma")
+        UserSkill.objects.create(user=self.user_b, skill=ux_skill, points=8)
+
+    @patch.object(GroqLLMClient, "complete")
+    def test_two_users_receive_isolated_personalized_profiles_and_no_pii(self, mock_complete):
+        mock_complete.return_value = CompletionResult(content="პროფილის პასუხი", model="openai/gpt-oss-120b")
+
+        # User A asks about their background (even without explicit "my" trigger)
+        self.client.force_authenticate(user=self.user_a)
+        conv_a = AIConversation.objects.create(user=self.user_a)
+        resp_a = self.client.post(
+            f"/api/ai/conversations/{conv_a.id}/messages/",
+            {"content": "შეაჯამე განათლება და გამოცდილება", "user_id": self.user_b.id},
+            format="json",
+        )
+        self.assertEqual(resp_a.status_code, 201)
+        prompt_a = mock_complete.call_args[0][0][0]["content"]
+        self.assertIn("Nino Beridze", prompt_a)
+        self.assertIn("Tbilisi State University", prompt_a)
+        self.assertIn("Junior Backend Developer at TechGeo", prompt_a)
+        self.assertIn("Python", prompt_a)
+        self.assertIn("AWS Cloud Practitioner", prompt_a)
+        self.assertIn("ინგლისური C1", prompt_a)
+        # Must NOT contain User B's data or User A's sensitive PII
+        self.assertNotIn("Giorgi Kapanadze", prompt_a)
+        self.assertNotIn("Figma", prompt_a)
+        self.assertNotIn("nino_a@breneo.ge", prompt_a)
+        self.assertNotIn("+995599000001", prompt_a)
+        self.assertNotIn("secret-password", prompt_a)
+
+        # User B gets only User B's data and honest missing-section markers
+        self.client.force_authenticate(user=self.user_b)
+        conv_b = AIConversation.objects.create(user=self.user_b)
+        resp_b = self.client.post(
+            f"/api/ai/conversations/{conv_b.id}/messages/",
+            {"content": "რა განათლება და გამოცდილება მაქვს?"},
+            format="json",
+        )
+        self.assertEqual(resp_b.status_code, 201)
+        prompt_b = mock_complete.call_args[0][0][0]["content"]
+        self.assertIn("Giorgi Kapanadze", prompt_b)
+        self.assertIn("Figma", prompt_b)
+        self.assertIn("Missing/Empty Profile Sections:", prompt_b)
+        self.assertIn("Education", prompt_b)
+        self.assertIn("Work Experience", prompt_b)
+        self.assertNotIn("Nino Beridze", prompt_b)
+        self.assertNotIn("Tbilisi State University", prompt_b)
+
+        # User B cannot access User A's conversation
+        self.assertEqual(
+            self.client.post(
+                f"/api/ai/conversations/{conv_a.id}/messages/",
+                {"content": "Tell me my skills"},
+                format="json",
+            ).status_code,
+            404,
+        )
+
+    @patch.object(GroqLLMClient, "complete")
+    def test_profile_update_refreshes_context_on_next_turn(self, mock_complete):
+        mock_complete.return_value = CompletionResult(content="განახლებულია", model="openai/gpt-oss-120b")
+        self.client.force_authenticate(user=self.user_b)
+        conv_b = AIConversation.objects.create(user=self.user_b)
+
+        self.client.post(
+            f"/api/ai/conversations/{conv_b.id}/messages/",
+            {"content": "რა გამოცდილება მაქვს?"},
+            format="json",
+        )
+        prompt_before = mock_complete.call_args[0][0][0]["content"]
+        self.assertNotIn("Product Designer at Breneo", prompt_before)
+
+        # User B updates their profile in DB
+        WorkExperience.objects.create(
+            user=self.user_b,
+            job_title="Product Designer",
+            company="Breneo",
+            is_current=True,
+        )
+        self.client.post(
+            f"/api/ai/conversations/{conv_b.id}/messages/",
+            {"content": "ახლა რა გამოცდილება მაქვს?"},
+            format="json",
+        )
+        prompt_after = mock_complete.call_args[0][0][0]["content"]
+        self.assertIn("Product Designer at Breneo", prompt_after)
+
+    @patch("app.ai.voice.httpx.post")
+    @patch.object(GroqLLMClient, "complete")
+    @patch.object(GroqWhisperSTTProvider, "transcribe")
+    def test_voice_chat_uses_same_personalized_profile_context(
+        self, mock_transcribe, mock_complete, mock_post
+    ):
+        mock_transcribe.return_value = "რა უნარები მაქვს პროფილში?"
+        mock_complete.return_value = CompletionResult(
+            content="შენს პროფილში მითითებულია Python.",
+            model="openai/gpt-oss-120b",
+        )
+        mock_post.return_value = MagicMock(status_code=200, content=b"VOICE_MP3")
+
+        self.client.force_authenticate(user=self.user_a)
+        conv = AIConversation.objects.create(user=self.user_a)
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        audio_upload = SimpleUploadedFile("speech.webm", b"WEBM", content_type="audio/webm")
+        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_TTS_PROVIDER="elevenlabs"):
+            resp = self.client.post(
+                f"/api/ai/conversations/{conv.id}/voice/",
+                {"audio": audio_upload, "language": "ka"},
+                format="multipart",
+            )
+
+        self.assertEqual(resp.status_code, 201)
+        voice_prompt = mock_complete.call_args[0][0][0]["content"]
+        self.assertIn("Nino Beridze", voice_prompt)
+        self.assertIn("Tbilisi State University", voice_prompt)
+        self.assertIn("Python", voice_prompt)
+        self.assertIn("Voice Conversation Mode", voice_prompt)
