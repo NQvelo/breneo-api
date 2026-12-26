@@ -93,8 +93,21 @@ def get_elevenlabs_model_id() -> str:
     return str(get_ai_setting("ELEVENLABS_MODEL_ID", "eleven_v3") or "eleven_v3").strip()
 
 
+def get_elevenlabs_stt_model_id() -> str:
+    return str(get_ai_setting("ELEVENLABS_STT_MODEL_ID", "scribe_v3") or "scribe_v3").strip()
+
+
 def get_elevenlabs_output_format() -> str:
     return str(get_ai_setting("ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_128") or "mp3_44100_128").strip()
+
+
+def get_stt_provider_name() -> str:
+    explicit = get_ai_setting("BRENEO_AI_STT_PROVIDER", None)
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip().lower()
+    if get_elevenlabs_api_key():
+        return "elevenlabs"
+    return "groq_whisper"
 
 
 def get_tts_provider_name() -> str:

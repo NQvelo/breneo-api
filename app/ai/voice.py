@@ -18,9 +18,11 @@ from app.ai.config import (
     get_elevenlabs_api_key,
     get_elevenlabs_model_id,
     get_elevenlabs_output_format,
+    get_elevenlabs_stt_model_id,
     get_elevenlabs_voice_id,
     get_groq_api_key,
     get_request_timeout,
+    get_stt_provider_name,
     get_tts_provider_name,
 )
 from app.ai.exceptions import (
@@ -74,7 +76,7 @@ class GroqWhisperSTTProvider(SpeechToTextProvider):
     def __init__(self, *, api_key: str | None = None, model: str | None = None):
         self._api_key = (api_key if api_key is not None else get_groq_api_key()).strip()
         self._model = str(
-            model or get_ai_setting("BRENEO_AI_STT_MODEL", "whisper-large-v3-turbo")
+            model or get_ai_setting("BRENEO_AI_STT_MODEL", "whisper-large-v3")
         ).strip()
 
     def transcribe(
@@ -99,7 +101,93 @@ class GroqWhisperSTTProvider(SpeechToTextProvider):
             resp = client.audio.transcriptions.create(**kwargs)
             return (getattr(resp, "text", "") or "").strip()
         except Exception as exc:
+            logger.warning("Groq Whisper STT failed: %s: %s", type(exc).__name__, str(exc)[:300])
             raise AIProviderError("Speech transcription failed.") from exc
+
+
+_ELEVENLABS_LANG_MAP = {
+    "ka": "kat",
+    "en": "eng",
+}
+
+
+class ElevenLabsSTTProvider(SpeechToTextProvider):
+    """STT adapter using ElevenLabs Scribe REST API (best accuracy for Georgian)."""
+
+    URL = "https://api.elevenlabs.io/v1/speech-to-text"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model_id: str | None = None,
+        timeout: float | None = None,
+    ):
+        self._api_key = (api_key if api_key is not None else get_elevenlabs_api_key()).strip()
+        self._model_id = (
+            model_id if model_id is not None else get_elevenlabs_stt_model_id()
+        ).strip()
+        self._timeout = timeout if timeout is not None else get_request_timeout()
+
+    def transcribe(
+        self,
+        audio_bytes: bytes,
+        *,
+        filename: str = "audio.webm",
+        language: str | None = None,
+    ) -> str:
+        if not self._api_key:
+            raise AIConfigurationError("ElevenLabs API key is required for Scribe STT.")
+        if not audio_bytes:
+            raise AIValidationError("Uploaded audio file is empty.")
+
+        headers = {"xi-api-key": self._api_key}
+        data: dict[str, str] = {"model_id": self._model_id}
+        if language:
+            normalized = language.strip().lower()
+            data["language_code"] = _ELEVENLABS_LANG_MAP.get(normalized, normalized)
+        files = {"file": (filename, audio_bytes)}
+
+        try:
+            response = httpx.post(
+                self.URL,
+                headers=headers,
+                data=data,
+                files=files,
+                timeout=self._timeout,
+            )
+        except httpx.TimeoutException as exc:
+            raise AITimeoutError("ElevenLabs STT request timed out.") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("ElevenLabs STT HTTP transport error: %s", type(exc).__name__)
+            raise AIProviderError("ElevenLabs STT request failed.") from exc
+
+        if response.status_code in (401, 403):
+            logger.warning(
+                "ElevenLabs STT auth failed status=%s body=%s",
+                response.status_code,
+                (response.text or "")[:300],
+            )
+            raise AIConfigurationError("ElevenLabs authentication failed.")
+        if response.status_code == 429:
+            raise AIRateLimitError("ElevenLabs rate limit exceeded. Please try again shortly.")
+        if response.status_code >= 400:
+            logger.warning(
+                "ElevenLabs STT failed status=%s body=%s",
+                response.status_code,
+                (response.text or "")[:300],
+            )
+            raise AIProviderError(f"ElevenLabs STT request failed ({response.status_code}).")
+
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise AIProviderError("Invalid JSON response from ElevenLabs STT.") from exc
+
+        transcript = (body.get("text") or "").strip()
+        if not transcript:
+            raise AIValidationError("Could not detect any speech in the uploaded audio.")
+        return transcript
 
 
 class NullTextToSpeechProvider(TextToSpeechProvider):
@@ -186,17 +274,34 @@ class ElevenLabsTTSProvider(TextToSpeechProvider):
             raise AIProviderError("ElevenLabs TTS request failed.") from exc
 
         if response.status_code in (401, 403):
+            logger.warning(
+                "ElevenLabs TTS auth failed status=%s body=%s",
+                response.status_code,
+                (response.text or "")[:300],
+            )
             raise AIConfigurationError("ElevenLabs authentication failed.")
         if response.status_code == 429:
             raise AIRateLimitError("ElevenLabs rate limit exceeded. Please try again shortly.")
         if response.status_code >= 400:
-            logger.warning("ElevenLabs TTS failed with status=%s", response.status_code)
+            logger.warning(
+                "ElevenLabs TTS failed status=%s body=%s",
+                response.status_code,
+                (response.text or "")[:300],
+            )
             raise AIProviderError(f"ElevenLabs TTS request failed ({response.status_code}).")
 
         audio_bytes = response.content or b""
         if not audio_bytes:
             raise AIProviderError("Empty audio received from ElevenLabs TTS.")
         return audio_bytes, mime_type
+
+
+def get_stt_provider() -> SpeechToTextProvider:
+    """Return the configured STT provider instance (prefers ElevenLabs Scribe for Georgian)."""
+    provider = get_stt_provider_name()
+    if provider == "elevenlabs":
+        return ElevenLabsSTTProvider()
+    return GroqWhisperSTTProvider()
 
 
 def get_tts_provider() -> TextToSpeechProvider:
@@ -218,7 +323,7 @@ class VoiceChatService:
         tts_provider: TextToSpeechProvider | None = None,
     ):
         self._ai = ai_service or BreneoAIService()
-        self._stt = stt_provider or GroqWhisperSTTProvider()
+        self._stt = stt_provider or get_stt_provider()
         self._tts = tts_provider or get_tts_provider()
 
     def handle_voice_turn(

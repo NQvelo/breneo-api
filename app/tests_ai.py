@@ -22,12 +22,14 @@ from app.ai.prompts import (
 from app.ai.rag import KnowledgeRetriever, should_retrieve
 from app.ai.service import BreneoAIService
 from app.ai.voice import (
+    ElevenLabsSTTProvider,
     ElevenLabsTTSProvider,
     GroqWhisperSTTProvider,
     NullTextToSpeechProvider,
     SpeechToTextProvider,
     TextToSpeechProvider,
     VoiceChatService,
+    get_stt_provider,
     get_tts_provider,
 )
 from app.models import (
@@ -299,7 +301,7 @@ class BreneoAIAPITests(TestCase):
         text_prompt = build_system_prompt(language_hint="ka", input_mode="text")
         voice_prompt = build_system_prompt(language_hint="ka", input_mode="voice")
 
-        self.assertIn("Georgian Language Quality", text_prompt)
+        self.assertIn("GEORGIAN LANGUAGE MASTERY", text_prompt)
         self.assertNotIn(VOICE_MODE_INSTRUCTIONS.strip(), text_prompt)
         self.assertIn(VOICE_MODE_INSTRUCTIONS.strip(), voice_prompt)
 
@@ -413,7 +415,11 @@ class ElevenLabsTTSTests(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         audio_upload = SimpleUploadedFile("speech.webm", b"WEBM_DATA", content_type="audio/webm")
-        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_TTS_PROVIDER="elevenlabs"):
+        with override_settings(
+            ELEVENLABS_API_KEY="el-key",
+            BRENEO_AI_TTS_PROVIDER="elevenlabs",
+            BRENEO_AI_STT_PROVIDER="groq_whisper",
+        ):
             resp = self.client.post(
                 f"/api/ai/conversations/{conv.id}/voice/",
                 {"audio": audio_upload, "language": "ka"},
@@ -588,7 +594,11 @@ class PersonalizedProfileContextTests(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         audio_upload = SimpleUploadedFile("speech.webm", b"WEBM", content_type="audio/webm")
-        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_TTS_PROVIDER="elevenlabs"):
+        with override_settings(
+            ELEVENLABS_API_KEY="el-key",
+            BRENEO_AI_TTS_PROVIDER="elevenlabs",
+            BRENEO_AI_STT_PROVIDER="groq_whisper",
+        ):
             resp = self.client.post(
                 f"/api/ai/conversations/{conv.id}/voice/",
                 {"audio": audio_upload, "language": "ka"},
@@ -601,3 +611,28 @@ class PersonalizedProfileContextTests(TestCase):
         self.assertIn("Tbilisi State University", voice_prompt)
         self.assertIn("Python", voice_prompt)
         self.assertIn("Voice Conversation Mode", voice_prompt)
+
+    def test_get_stt_provider_prefers_elevenlabs_scribe(self):
+        with override_settings(ELEVENLABS_API_KEY="", BRENEO_AI_STT_PROVIDER=""):
+            self.assertIsInstance(get_stt_provider(), GroqWhisperSTTProvider)
+        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_STT_PROVIDER=""):
+            self.assertIsInstance(get_stt_provider(), ElevenLabsSTTProvider)
+        with override_settings(ELEVENLABS_API_KEY="el-key", BRENEO_AI_STT_PROVIDER="groq_whisper"):
+            self.assertIsInstance(get_stt_provider(), GroqWhisperSTTProvider)
+
+    @patch("app.ai.voice.httpx.post")
+    def test_elevenlabs_stt_transcribes_georgian(self, mock_post):
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"text": "როგორ გავაუმჯობესო რეზიუმე?"}
+        mock_post.return_value = mock_resp
+
+        provider = ElevenLabsSTTProvider(api_key="el-key", model_id="scribe_v3")
+        text = provider.transcribe(b"AUDIO_BYTES", filename="q.webm", language="ka")
+
+        self.assertEqual(text, "როგორ გავაუმჯობესო რეზიუმე?")
+        args, kwargs = mock_post.call_args
+        self.assertEqual(args[0], "https://api.elevenlabs.io/v1/speech-to-text")
+        self.assertEqual(kwargs["headers"]["xi-api-key"], "el-key")
+        self.assertEqual(kwargs["data"]["model_id"], "scribe_v3")
+        self.assertEqual(kwargs["data"]["language_code"], "kat")
+        self.assertEqual(kwargs["files"]["file"], ("q.webm", b"AUDIO_BYTES"))
