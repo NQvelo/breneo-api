@@ -2,7 +2,7 @@
 
 from django.utils import timezone
 
-from .atom_schemas import QuizDataSchema, validate_quiz_data
+from .atom_schemas import extract_quiz_questions
 from .models import Atom, Profession, UserProgress
 
 PASS_THRESHOLD = UserProgress.PASS_THRESHOLD
@@ -171,9 +171,14 @@ def user_can_access_atom(user, atom: Atom) -> bool:
     return _prerequisites_met(atom, completed_ids, profession_atoms)
 
 
-def submit_atom_quiz(user, atom_id: int, selected_option_index: int) -> dict:
+def submit_atom_quiz(
+    user,
+    atom_id: int,
+    selected_option_index: int | None = None,
+    selected_option_indexes: list[int] | None = None,
+) -> dict:
     """
-    Grade a quiz submission and upsert UserProgress.
+    Grade a single- or multi-question quiz submission and upsert UserProgress.
 
     Returns a result dict suitable for API serialization.
     Raises ValueError with an error code string for expected failures.
@@ -186,16 +191,40 @@ def submit_atom_quiz(user, atom_id: int, selected_option_index: int) -> dict:
         raise ValueError("prerequisites_not_met")
 
     try:
-        quiz = validate_quiz_data(atom.quiz_data)
-        quiz_model = QuizDataSchema.model_validate(quiz)
+        questions = extract_quiz_questions(atom.quiz_data)
     except Exception as exc:
         raise ValueError("invalid_quiz_data") from exc
 
-    if selected_option_index < 0 or selected_option_index >= len(quiz_model.options):
-        raise ValueError("invalid_option_index")
+    if selected_option_indexes is not None:
+        answers = selected_option_indexes
+    elif selected_option_index is not None:
+        answers = [selected_option_index]
+    else:
+        raise ValueError("answers_count_mismatch")
 
-    is_correct = selected_option_index == quiz_model.correct_index
-    score_percentage = 100.0 if is_correct else 0.0
+    if len(answers) != len(questions):
+        raise ValueError("answers_count_mismatch")
+
+    results = []
+    correct_count = 0
+    for idx, (question, chosen) in enumerate(zip(questions, answers)):
+        if chosen < 0 or chosen >= len(question.options):
+            raise ValueError("invalid_option_index")
+        q_correct = chosen == question.correct_index
+        if q_correct:
+            correct_count += 1
+        results.append(
+            {
+                "question_index": idx,
+                "is_correct": q_correct,
+                "correct_index": question.correct_index,
+                "explanation": question.explanation,
+            }
+        )
+
+    total_questions = len(questions)
+    is_correct = correct_count == total_questions
+    score_percentage = round((correct_count / total_questions) * 100.0, 2)
     passed = score_percentage >= PASS_THRESHOLD
     now = timezone.now()
 
@@ -210,6 +239,7 @@ def submit_atom_quiz(user, atom_id: int, selected_option_index: int) -> dict:
         },
     )
 
+    first_question = questions[0]
     return {
         "atom_id": atom.id,
         "profession_id": atom.profession_id,
@@ -218,7 +248,10 @@ def submit_atom_quiz(user, atom_id: int, selected_option_index: int) -> dict:
         "requires_retake": progress.requires_retake,
         "passed": passed,
         "is_correct": is_correct,
-        "correct_index": quiz_model.correct_index,
-        "explanation": quiz_model.explanation,
+        "correct_index": first_question.correct_index,
+        "explanation": first_question.explanation,
+        "correct_count": correct_count,
+        "total_questions": total_questions,
+        "results": results,
         "last_attempted_at": progress.last_attempted_at,
     }

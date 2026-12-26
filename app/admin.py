@@ -13,6 +13,14 @@ from django.contrib.admin import helpers as admin_helpers
 from django.forms.formsets import all_valid
 import logging
 
+from pydantic import ValidationError as PydanticValidationError
+
+from .atom_schemas import (
+    format_pydantic_errors,
+    validate_content_cards,
+    validate_lessons,
+    validate_quiz_data,
+)
 from .models import (
     Assessment,
     AssessmentSession,
@@ -309,10 +317,44 @@ class DynamicSoftSkillsQuestionAdmin(admin.ModelAdmin):
     search_fields = ('questiontext', 'skill', 'RoleMapping')
 
 
+class AtomAdminForm(forms.ModelForm):
+    class Meta:
+        model = Atom
+        fields = "__all__"
+
+    def clean_content_cards(self):
+        value = self.cleaned_data.get("content_cards")
+        if not value:
+            return []
+        try:
+            return validate_content_cards(value)
+        except PydanticValidationError as exc:
+            raise ValidationError(format_pydantic_errors(exc)) from exc
+
+    def clean_quiz_data(self):
+        value = self.cleaned_data.get("quiz_data")
+        if not value:
+            return {}
+        try:
+            return validate_quiz_data(value)
+        except PydanticValidationError as exc:
+            raise ValidationError(format_pydantic_errors(exc)) from exc
+
+    def clean_lessons(self):
+        value = self.cleaned_data.get("lessons")
+        if not value:
+            return []
+        try:
+            return validate_lessons(value)
+        except PydanticValidationError as exc:
+            raise ValidationError(format_pydantic_errors(exc)) from exc
+
+
 class AtomInline(admin.TabularInline):
     model = Atom
+    form = AtomAdminForm
     extra = 0
-    fields = ("title", "sequence_order", "content_cards", "quiz_data")
+    fields = ("title", "sequence_order", "content_cards", "lessons", "quiz_data")
     ordering = ("sequence_order",)
 
 
@@ -579,11 +621,22 @@ class JobNotificationAdmin(admin.ModelAdmin):
 
 @admin.register(Atom)
 class AtomAdmin(admin.ModelAdmin):
+    form = AtomAdminForm
     list_display = ("id", "title", "profession", "sequence_order", "updated_at")
     list_filter = ("profession",)
     search_fields = ("title", "profession__title")
     readonly_fields = ("created_at", "updated_at")
     ordering = ("profession", "sequence_order")
+    fields = (
+        "profession",
+        "title",
+        "sequence_order",
+        "content_cards",
+        "lessons",
+        "quiz_data",
+        "created_at",
+        "updated_at",
+    )
 
 
 @admin.register(UserProgress)

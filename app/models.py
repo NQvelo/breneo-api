@@ -817,8 +817,27 @@ class Atom(models.Model):
     sequence_order = models.PositiveIntegerField(
         help_text="Strict ordering within the profession path (1 = first atom).",
     )
-    content_cards = models.JSONField(default=list, blank=True)
-    quiz_data = models.JSONField(default=dict, blank=True)
+    content_cards = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="JSON list of 1 to 10 content cards ({card_index, content_type, content_body}).",
+    )
+    quiz_data = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=(
+            'JSON quiz payload: {"questions": [{question, options[3], correct_index, explanation}]} '
+            "(up to 20 questions) or legacy single-question object."
+        ),
+    )
+    lessons = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "JSON list of lesson objects ({title, content_cards (up to 10), "
+            "quiz_data (optional, up to 20 questions)})."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

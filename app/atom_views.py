@@ -130,6 +130,10 @@ class AtomSubmitView(APIView):
             status.HTTP_400_BAD_REQUEST,
             "selected_option_index must match a quiz option (0–2).",
         ),
+        "answers_count_mismatch": (
+            status.HTTP_400_BAD_REQUEST,
+            "Number of submitted answers must match the number of quiz questions.",
+        ),
     }
 
     def post(self, request, atom_id: int):
@@ -140,7 +144,12 @@ class AtomSubmitView(APIView):
             result = submit_atom_quiz(
                 user=request.user,
                 atom_id=atom_id,
-                selected_option_index=serializer.validated_data["selected_option_index"],
+                selected_option_index=serializer.validated_data.get(
+                    "selected_option_index"
+                ),
+                selected_option_indexes=serializer.validated_data.get(
+                    "selected_option_indexes"
+                ),
             )
         except ValueError as exc:
             error_code = str(exc)

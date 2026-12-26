@@ -2,6 +2,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from app.admin import AtomAdminForm
 from app.models import Atom, Profession, UserProgress
 
 
@@ -234,3 +235,144 @@ class AtomAPITests(TestCase):
         self.client.force_authenticate(user=self.user)
         response = self.client.get("/api/v1/professions/99999/next-atom/")
         self.assertEqual(response.status_code, 404)
+
+    def test_multi_question_quiz_hides_answers_and_grades_submission(self):
+        questions = [
+            {
+                "question": f"Q{i + 1}?",
+                "options": ["Opt 0", "Opt 1", "Opt 2"],
+                "correct_index": i % 3,
+                "explanation": f"Because {i % 3}.",
+            }
+            for i in range(20)
+        ]
+        profession = Profession.objects.create(title="Multi Quiz Profession", description="d")
+        atom = Atom.objects.create(
+            profession=profession,
+            title="20-Question Atom",
+            sequence_order=1,
+            content_cards=[
+                {
+                    "card_index": i,
+                    "content_type": "markdown",
+                    "content_body": f"Card {i}",
+                }
+                for i in range(10)
+            ],
+            lessons=[
+                {
+                    "title": "Nested Lesson",
+                    "content_cards": [
+                        {
+                            "card_index": 0,
+                            "content_type": "markdown",
+                            "content_body": "Intro",
+                        }
+                    ],
+                    "quiz_data": {"questions": questions[:2]},
+                }
+            ],
+            quiz_data={"questions": questions},
+        )
+
+        self.client.force_authenticate(user=self.user)
+        detail = self.client.get(f"/api/v1/atoms/{atom.id}/")
+        self.assertEqual(detail.status_code, 200)
+        body = detail.json()
+        self.assertEqual(len(body["content_cards"]), 10)
+        self.assertEqual(len(body["quiz"]["questions"]), 20)
+        for q in body["quiz"]["questions"]:
+            self.assertNotIn("correct_index", q)
+            self.assertNotIn("explanation", q)
+        self.assertEqual(len(body["lessons"]), 1)
+        self.assertEqual(len(body["lessons"][0]["quiz"]["questions"]), 2)
+        self.assertNotIn("correct_index", body["lessons"][0]["quiz"]["questions"][0])
+
+        # Wrong count returns 400
+        bad = self.client.post(
+            f"/api/v1/atoms/{atom.id}/submit/",
+            {"selected_option_indexes": [0]},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # 16/20 = 80% passes
+        answers_pass = [q["correct_index"] if i < 16 else (q["correct_index"] + 1) % 3 for i, q in enumerate(questions)]
+        res = self.client.post(
+            f"/api/v1/atoms/{atom.id}/submit/",
+            {"selected_option_indexes": answers_pass},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        res_body = res.json()
+        self.assertEqual(res_body["score_percentage"], 80.0)
+        self.assertEqual(res_body["correct_count"], 16)
+        self.assertEqual(res_body["total_questions"], 20)
+        self.assertTrue(res_body["passed"])
+        self.assertFalse(res_body["is_correct"])
+        self.assertEqual(len(res_body["results"]), 20)
+
+        # 15/20 = 75% fails
+        answers_fail = [q["correct_index"] if i < 15 else (q["correct_index"] + 1) % 3 for i, q in enumerate(questions)]
+        fail_res = self.client.post(
+            f"/api/v1/atoms/{atom.id}/submit/",
+            {"selected_option_indexes": answers_fail},
+            format="json",
+        )
+        self.assertEqual(fail_res.status_code, 200)
+        self.assertEqual(fail_res.json()["score_percentage"], 75.0)
+        self.assertFalse(fail_res.json()["passed"])
+        self.assertTrue(fail_res.json()["requires_retake"])
+
+    def test_atom_admin_form_enforces_limits(self):
+        import json
+
+        form = AtomAdminForm(
+            data={
+                "profession": self.profession.id,
+                "title": "Over Limits",
+                "sequence_order": 99,
+                "content_cards": json.dumps(
+                    [
+                        {
+                            "card_index": i,
+                            "content_type": "markdown",
+                            "content_body": f"Card {i}",
+                        }
+                        for i in range(11)
+                    ]
+                ),
+                "quiz_data": json.dumps(
+                    {
+                        "questions": [
+                            {
+                                "question": f"Q{i}?",
+                                "options": ["A", "B", "C"],
+                                "correct_index": 0,
+                                "explanation": "Because",
+                            }
+                            for i in range(21)
+                        ]
+                    }
+                ),
+                "lessons": json.dumps(
+                    [
+                        {
+                            "title": "Bad Lesson",
+                            "content_cards": [
+                                {
+                                    "card_index": i,
+                                    "content_type": "markdown",
+                                    "content_body": f"Card {i}",
+                                }
+                                for i in range(11)
+                            ],
+                        }
+                    ]
+                ),
+            }
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("content_cards", form.errors)
+        self.assertIn("quiz_data", form.errors)
+        self.assertIn("lessons", form.errors)

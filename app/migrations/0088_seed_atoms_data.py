@@ -6,7 +6,10 @@ from django.db import migrations
 def seed_atoms_forward(apps, schema_editor):
     from app.atom_seed import seed_atoms
 
-    seed_atoms()
+    seed_atoms(
+        atom_model=apps.get_model("app", "Atom"),
+        profession_model=apps.get_model("app", "Profession"),
+    )
 
 
 def seed_atoms_backward(apps, schema_editor):
