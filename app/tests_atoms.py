@@ -376,3 +376,202 @@ class AtomAPITests(TestCase):
         self.assertIn("content_cards", form.errors)
         self.assertIn("quiz_data", form.errors)
         self.assertIn("lessons", form.errors)
+
+    def test_check_question_correct_and_incorrect_multi_question(self):
+        questions = [
+            {
+                "question": "Q1?",
+                "options": ["A", "B", "C"],
+                "correct_index": 2,
+                "explanation": "Explanation for Q1.",
+            },
+            {
+                "question": "Q2?",
+                "options": ["X", "Y", "Z"],
+                "correct_index": 1,
+                "explanation": "Explanation for Q2.",
+            },
+        ]
+        profession = Profession.objects.create(
+            title="Check Question Profession", description="d"
+        )
+        atom = Atom.objects.create(
+            profession=profession,
+            title="Multi Question Atom",
+            sequence_order=1,
+            content_cards=SAMPLE_CARDS,
+            quiz_data={"questions": questions},
+        )
+        self.client.force_authenticate(user=self.user)
+
+        correct_res = self.client.post(
+            f"/api/v1/atoms/{atom.id}/check-question/",
+            {"question_index": 1, "selected_option_index": 1},
+            format="json",
+        )
+        self.assertEqual(correct_res.status_code, 200)
+        self.assertEqual(
+            correct_res.json(),
+            {
+                "atom_id": atom.id,
+                "question_index": 1,
+                "selected_option_index": 1,
+                "is_correct": True,
+                "correct_index": 1,
+                "explanation": "Explanation for Q2.",
+            },
+        )
+
+        incorrect_res = self.client.post(
+            f"/api/v1/atoms/{atom.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 1},
+            format="json",
+        )
+        self.assertEqual(incorrect_res.status_code, 200)
+        self.assertEqual(
+            incorrect_res.json(),
+            {
+                "atom_id": atom.id,
+                "question_index": 0,
+                "selected_option_index": 1,
+                "is_correct": False,
+                "correct_index": 2,
+                "explanation": "Explanation for Q1.",
+            },
+        )
+
+        # Completion/attempt state must remain untouched
+        self.assertFalse(
+            UserProgress.objects.filter(user=self.user, atom=atom).exists()
+        )
+
+    def test_check_question_legacy_single_question(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "atom_id": self.atom1.id,
+                "question_index": 0,
+                "selected_option_index": 0,
+                "is_correct": True,
+                "correct_index": 0,
+                "explanation": SAMPLE_QUIZ["explanation"],
+            },
+        )
+        self.assertFalse(
+            UserProgress.objects.filter(user=self.user, atom=self.atom1).exists()
+        )
+
+        out_of_range = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 1, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(out_of_range.status_code, 400)
+
+    def test_check_question_validation_errors(self):
+        self.client.force_authenticate(user=self.user)
+
+        # Out-of-range question_index
+        bad_q = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 5, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(bad_q.status_code, 400)
+
+        # Negative question_index
+        neg_q = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": -1, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(neg_q.status_code, 400)
+
+        # Missing question_index
+        missing_q = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(missing_q.status_code, 400)
+
+        # Invalid selected_option_index
+        bad_opt = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 3},
+            format="json",
+        )
+        self.assertEqual(bad_opt.status_code, 400)
+
+        # Missing selected_option_index
+        missing_opt = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 0},
+            format="json",
+        )
+        self.assertEqual(missing_opt.status_code, 400)
+
+        # Non-integer question_index
+        non_int_q = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": "abc", "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(non_int_q.status_code, 400)
+
+    def test_check_question_unknown_atom_returns_404(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            "/api/v1/atoms/99999/check-question/",
+            {"question_index": 0, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_check_question_requires_auth_and_prerequisites(self):
+        unauth = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(unauth.status_code, 401)
+
+        self.client.force_authenticate(user=self.user)
+        blocked = self.client.post(
+            f"/api/v1/atoms/{self.atom2.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, 403)
+
+    def test_check_question_does_not_overwrite_existing_progress(self):
+        self.client.force_authenticate(user=self.user)
+        # First submit an incorrect attempt so progress exists with requires_retake=True
+        self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/submit/",
+            {"selected_option_index": 2},
+            format="json",
+        )
+        before = UserProgress.objects.get(user=self.user, atom=self.atom1)
+
+        # Calling check-question with the right answer must not modify UserProgress
+        check_res = self.client.post(
+            f"/api/v1/atoms/{self.atom1.id}/check-question/",
+            {"question_index": 0, "selected_option_index": 0},
+            format="json",
+        )
+        self.assertEqual(check_res.status_code, 200)
+        self.assertTrue(check_res.json()["is_correct"])
+
+        after = UserProgress.objects.get(user=self.user, atom=self.atom1)
+        self.assertEqual(after.score_percentage, before.score_percentage)
+        self.assertEqual(after.is_completed, before.is_completed)
+        self.assertEqual(after.requires_retake, before.requires_retake)
+        self.assertEqual(after.last_attempted_at, before.last_attempted_at)

@@ -97,6 +97,20 @@ class AtomDetailSerializer(serializers.ModelSerializer):
         return build_path_atoms_preview(list_profession_atoms(obj.profession))
 
 
+class AtomCheckQuestionSerializer(serializers.Serializer):
+    question_index = serializers.IntegerField(min_value=0)
+    selected_option_index = serializers.IntegerField(min_value=0, max_value=2)
+
+
+class AtomCheckQuestionResultSerializer(serializers.Serializer):
+    atom_id = serializers.IntegerField()
+    question_index = serializers.IntegerField()
+    selected_option_index = serializers.IntegerField()
+    is_correct = serializers.BooleanField()
+    correct_index = serializers.IntegerField()
+    explanation = serializers.CharField()
+
+
 class AtomSubmitSerializer(serializers.Serializer):
     selected_option_index = serializers.IntegerField(
         min_value=0, max_value=2, required=False

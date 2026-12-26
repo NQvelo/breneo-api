@@ -78,6 +78,7 @@ from .notification_views import (
     MeNotificationReadAllView,
 )
 from .atom_views import (
+    AtomCheckQuestionView,
     AtomDetailView,
     AtomSubmitView,
     ProfessionAtomsListView,
@@ -253,6 +254,11 @@ urlpatterns = [
         "api/v1/atoms/<int:atom_id>/",
         AtomDetailView.as_view(),
         name="atom-detail",
+    ),
+    path(
+        "api/v1/atoms/<int:atom_id>/check-question/",
+        AtomCheckQuestionView.as_view(),
+        name="atom-check-question",
     ),
     path(
         "api/v1/atoms/<int:atom_id>/submit/",

@@ -171,6 +171,48 @@ def user_can_access_atom(user, atom: Atom) -> bool:
     return _prerequisites_met(atom, completed_ids, profession_atoms)
 
 
+def check_atom_quiz_question(
+    user,
+    atom_id: int,
+    question_index: int,
+    selected_option_index: int,
+) -> dict:
+    """
+    Check a single quiz question answer without modifying UserProgress.
+
+    Supports both multi-question quizzes (quiz.questions) and legacy
+    single-question quizzes (where only question_index 0 is valid).
+    Raises ValueError with an error code string for expected failures.
+    """
+    atom = Atom.objects.select_related("profession").filter(pk=atom_id).first()
+    if atom is None:
+        raise ValueError("atom_not_found")
+
+    if not user_can_access_atom(user, atom):
+        raise ValueError("prerequisites_not_met")
+
+    try:
+        questions = extract_quiz_questions(atom.quiz_data)
+    except Exception as exc:
+        raise ValueError("invalid_quiz_data") from exc
+
+    if question_index < 0 or question_index >= len(questions):
+        raise ValueError("invalid_question_index")
+
+    question = questions[question_index]
+    if selected_option_index < 0 or selected_option_index >= len(question.options):
+        raise ValueError("invalid_option_index")
+
+    return {
+        "atom_id": atom.id,
+        "question_index": question_index,
+        "selected_option_index": selected_option_index,
+        "is_correct": selected_option_index == question.correct_index,
+        "correct_index": question.correct_index,
+        "explanation": question.explanation,
+    }
+
+
 def submit_atom_quiz(
     user,
     atom_id: int,

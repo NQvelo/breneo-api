@@ -4,12 +4,15 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .atom_serializers import (
+    AtomCheckQuestionResultSerializer,
+    AtomCheckQuestionSerializer,
     AtomDetailSerializer,
     AtomSubmitResultSerializer,
     AtomSubmitSerializer,
     ProfessionAtomPathSerializer,
 )
 from .atom_service import (
+    check_atom_quiz_question,
     get_atom_or_none,
     get_next_atom_for_user,
     get_profession_atom_path_for_user,
@@ -103,6 +106,61 @@ class AtomDetailView(APIView):
             )
 
         return Response(AtomDetailSerializer(atom).data)
+
+
+class AtomCheckQuestionView(APIView):
+    """
+    POST /api/v1/atoms/{atom_id}/check-question/
+
+    Checks a single quiz question answer and returns feedback without
+    recording a final quiz attempt or updating UserProgress.
+    """
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    _ERROR_STATUS = {
+        "atom_not_found": (status.HTTP_404_NOT_FOUND, "Atom not found."),
+        "prerequisites_not_met": (
+            status.HTTP_403_FORBIDDEN,
+            "Complete prerequisite atoms before checking this quiz.",
+        ),
+        "invalid_quiz_data": (
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Atom quiz data is misconfigured.",
+        ),
+        "invalid_question_index": (
+            status.HTTP_400_BAD_REQUEST,
+            "question_index is out of range for this quiz.",
+        ),
+        "invalid_option_index": (
+            status.HTTP_400_BAD_REQUEST,
+            "selected_option_index must match a quiz option (0–2).",
+        ),
+    }
+
+    def post(self, request, atom_id: int):
+        serializer = AtomCheckQuestionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            result = check_atom_quiz_question(
+                user=request.user,
+                atom_id=atom_id,
+                question_index=serializer.validated_data["question_index"],
+                selected_option_index=serializer.validated_data[
+                    "selected_option_index"
+                ],
+            )
+        except ValueError as exc:
+            error_code = str(exc)
+            http_status, detail = self._ERROR_STATUS.get(
+                error_code,
+                (status.HTTP_400_BAD_REQUEST, "Unable to check question."),
+            )
+            return Response({"detail": detail}, status=http_status)
+
+        return Response(AtomCheckQuestionResultSerializer(result).data)
 
 
 class AtomSubmitView(APIView):
