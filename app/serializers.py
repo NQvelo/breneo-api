@@ -831,6 +831,8 @@ class TemporaryEmployerRegisterSerializer(serializers.ModelSerializer):
         ]
         extra_kwargs = {
             "password": {"write_only": True},
+            # The registration view updates pending signups when resending a code.
+            "email": {"validators": []},
             "role_in_company": {"required": False, "allow_blank": True},
         }
         validators = []

@@ -29,6 +29,7 @@ from .views import (
     RegisterView,
     CustomTokenObtainPairView,
     SafeTokenRefreshView,
+    AcademyRegistrationEmailView,
     TemporaryAcademyRegisterView,
     TemporaryAcademyVerifyView,
     VerifyCodeView,
@@ -131,6 +132,7 @@ urlpatterns = [
     path("api/academy/login/", AcademyLoginView.as_view(), name="academy-login"),
     path("api/academy/login", AcademyLoginView.as_view(), name="academy-login-no-slash"),
     path("api/academy/register/", TemporaryAcademyRegisterView.as_view(), name="academy-register"),
+    path("api/academy/register/check-email/", AcademyRegistrationEmailView.as_view(), name="academy-register-email"),
     path('api/verify-academy-email/', TemporaryAcademyVerifyView.as_view(),name='verify-academy-email'),
 
     path("api/industries/", IndustryListAPIView.as_view(), name="industries-list"),

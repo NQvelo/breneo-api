@@ -1,6 +1,7 @@
 import joblib
 from django.http import HttpResponse
 from rest_framework.views import APIView
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.decorators import api_view,permission_classes
 from rest_framework.response import Response
 from .models import (
@@ -1688,12 +1689,37 @@ def get_user_results(request):
 # User Registration
 # --------------------------
 
+class RegistrationThrottle(AnonRateThrottle):
+    scope = "registration"
+    rate = "20/min"
+
+
+def registration_email(data):
+    email = serializers.EmailField().run_validation(data.get("email"))
+    # Pending registrations can request another code. Only existing accounts block signup.
+    if User.objects.filter(email__iexact=email).exists():
+        raise serializers.ValidationError({
+            "code": "email_exists",
+            "error": "An account with this email already exists.",
+        })
+    return email
+
+
+class AcademyRegistrationEmailView(APIView):
+    throttle_classes = [RegistrationThrottle]
+
+    def post(self, request):
+        registration_email(request.data)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class RegisterView(generics.CreateAPIView):
+    throttle_classes = [RegistrationThrottle]
     queryset = TemporaryUser.objects.all()
     serializer_class = RegisterSerializer
 
     def post(self, request):
-        email = request.data.get("email")
+        email = registration_email(request.data)
         temp_user = TemporaryUser.objects.filter(email=email).first()
 
         if temp_user:
@@ -1770,7 +1796,7 @@ class VerifyCodeView(APIView):
                 return Response({"error": "Verification code expired"}, status=status.HTTP_400_BAD_REQUEST)
             
             
-            if User.objects.filter(email=temp_user.email).exists():
+            if User.objects.filter(email__iexact=temp_user.email).exists():
                 temp_user.delete()
                 return Response({"error": "A user with this email already exists"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1801,7 +1827,7 @@ class VerifyCodeView(APIView):
                 return Response({"error": "Verification code expired"}, status=status.HTTP_400_BAD_REQUEST)
             
             
-            if User.objects.filter(email=temp_academy.email).exists():
+            if User.objects.filter(email__iexact=temp_academy.email).exists():
                 temp_academy.delete()
                 return Response({"error": "An academy with this email already exists"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2509,6 +2535,7 @@ class EmployerLoginView(APIView):
 
 
 class TemporaryEmployerRegisterView(generics.CreateAPIView):
+    throttle_classes = [RegistrationThrottle]
     queryset = TemporaryEmployer.objects.all()
     serializer_class = TemporaryEmployerRegisterSerializer
 
@@ -2516,7 +2543,7 @@ class TemporaryEmployerRegisterView(generics.CreateAPIView):
         serializer = TemporaryEmployerRegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         vd = serializer.validated_data
-        email = vd["email"]
+        email = registration_email(vd)
         pw_hash = make_password(vd["password"])
         temp = TemporaryEmployer.objects.filter(email=email).first()
 
@@ -2593,7 +2620,7 @@ class TemporaryEmployerVerifyView(APIView):
             temp.delete()
             return Response({"error": "Verification code expired"}, status=400)
 
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email__iexact=email).exists():
             temp.delete()
             return Response({"error": "An account with this email already exists"}, status=400)
 
@@ -2738,11 +2765,12 @@ class AcademyLoginView(APIView):
 
 
 class TemporaryAcademyRegisterView(generics.CreateAPIView):
+    throttle_classes = [RegistrationThrottle]
     queryset = TemporaryAcademy.objects.all()
     serializer_class = TemporaryAcademyRegisterSerializer
 
     def post(self, request):
-        email = request.data.get("email")
+        email = registration_email(request.data)
         temp_academy = TemporaryAcademy.objects.filter(email=email).first()
 
         if temp_academy:
@@ -2814,7 +2842,7 @@ class TemporaryAcademyVerifyView(APIView):
             return Response({"error": "Verification code expired"}, status=400)
 
         # აქ ვამოწმებთ უნიკალურობას
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email__iexact=email).exists():
             temp_academy.delete()
             return Response({"error": "An academy with this email already exists"}, status=400)
 
