@@ -36,7 +36,7 @@ def snapshot_cache():
 
 
 def snapshot_cache_key(user_id) -> str:
-    return f"job-match-snapshot:{user_id}"
+    return f"job-match-snapshot:v2:{user_id}"
 
 
 def invalidate_user_snapshot(user_id) -> None:
@@ -71,6 +71,8 @@ def profile_version(profile: dict) -> str:
         "skills": sorted(profile["skills"]),
         "yearsExperienceTotal": profile["yearsExperienceTotal"],
     }
+    if profile.get("profession"):
+        fields["profession"] = profile["profession"]
     canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -177,7 +179,11 @@ def _seniority_and_years(user_id) -> dict:
     )
     chosen = pick_title_role(roles)
     level = seniority_from_title(chosen["job_title"]) or seniority_from_years(years)
-    return {"seniority": level, "yearsExperienceTotal": years}
+    result = {"seniority": level, "yearsExperienceTotal": years}
+    title = _collapse(chosen["job_title"])
+    if title:
+        result["profession"] = title
+    return result
 
 
 def _to_years(value) -> float | None:

@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .accounts import is_candidate
-from .aggregator import AggregatorError, fetch_job_match, fetch_job_match_search, fetch_job_matches
+from .aggregator import AggregatorError, fetch_job_match, fetch_job_match_search, fetch_job_matches, record_job_view
 from .snapshot import build_user_snapshot
 
 SCOPES = ("georgia", "worldwide")
@@ -130,3 +130,20 @@ class MeJobMatchDetailView(_JobMatchView):
         if result.status_code != 200 or not isinstance(result.data, dict):
             return _unavailable()
         return Response(result.data)
+
+
+class MeJobViewEvent(_JobMatchView):
+    """An explicit detail-page visit. Derive identity solely from the candidate session."""
+
+    def post(self, request, job_id: int):
+        if not 0 < job_id < 2**63:
+            return Response({"error": "Invalid job id."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            result = record_job_view(request.user.pk, job_id, timeout=3)
+        except AggregatorError:
+            return _unavailable()
+        if result.status_code == 404:
+            return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+        if result.status_code != 200 or not isinstance(result.data, dict):
+            return _unavailable()
+        return Response({"recorded": result.data.get("recorded") is True})

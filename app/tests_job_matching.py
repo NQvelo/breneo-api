@@ -138,6 +138,19 @@ class SnapshotTests(SnapshotTestBase):
         self.assertEqual(s["yearsExperienceTotal"], 6.0)
         self.assertEqual(s["seniority"], "senior")
 
+    def test_profession_follows_current_title_and_changes_version(self):
+        user = make_candidate("profession@example.com")
+        role = WorkExperience.objects.create(
+            user=user, job_title="Backend Developer", company="A", is_current=True
+        )
+        before = snap.build_user_snapshot(user.pk)
+        self.assertEqual(before["profession"], "Backend Developer")
+        role.job_title = "Frontend Developer"
+        role.save()
+        after = snap.build_user_snapshot(user.pk)
+        self.assertEqual(after["profession"], "Frontend Developer")
+        self.assertNotEqual(before["profileVersion"], after["profileVersion"])
+
     def test_years_count_old_and_overlapping_roles_and_skip_reversed(self):
         user = make_candidate("years@example.com")
         WorkExperience.objects.create(
@@ -253,6 +266,24 @@ class JobMatchEndpointTests(SnapshotTestBase):
         self.client.force_authenticate(self.user)
 
     @mock.patch("app.job_matching.aggregator.requests.post")
+    def test_explicit_view_uses_authenticated_identity_and_only_the_url_job(self, post):
+        post.return_value = fake_response(200, {"recorded": True})
+        url = "/api/me/job-matches/123/view/"
+        response = self.client.post(url, {"userId": "someone", "jobId": 456, "action": "apply"}, format="json")
+        self.assertEqual(response.json(), {"recorded": True})
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(post.call_args.args[0], "http://aggregator.test/internal/job-matches/view")
+        self.assertEqual(post.call_args.kwargs["json"], {"userId": str(self.user.pk), "jobId": 123})
+        self.assertEqual(APIClient().post(url).status_code, 401)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        post.assert_called_once()
+
+    @mock.patch("app.job_matching.aggregator.requests.post")
+    def test_view_missing_job(self, post):
+        post.return_value = fake_response(404, {})
+        self.assertEqual(self.client.post("/api/me/job-matches/456/view/").status_code, 404)
+
+    @mock.patch("app.job_matching.aggregator.requests.post")
     def test_old_user_gets_aggregator_list_unchanged(self, post):
         payload = [job(7, 88), job(3, 51, location=None, posted_at=None)]
         post.return_value = fake_response(200, payload)
@@ -272,6 +303,7 @@ class JobMatchEndpointTests(SnapshotTestBase):
         self.assertEqual(body["scope"], "worldwide")
         self.assertEqual(body["skills"], ["seo"])
         self.assertEqual(body["seniority"], "mid")
+        self.assertEqual(body["profession"], "Marketer")
 
     @mock.patch("app.job_matching.aggregator.requests.post")
     def test_empty_list_is_200_and_default_limit_is_9(self, post):
