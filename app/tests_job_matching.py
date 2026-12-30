@@ -203,6 +203,12 @@ class SnapshotTests(SnapshotTestBase):
                                            updated_at=timezone.now())
         self.assertEqual(snap.build_user_snapshot(user.pk)["industryYears"], {"banking": 3.0})
 
+    def test_employer_sector_is_specific_to_the_exact_business(self):
+        roles = [dict(company=name, start_date=date(2022, 1, 1), end_date=date(2023, 1, 1), is_current=False)
+                 for name in ["თიბისი ლიზინგი", "TBC Bank", "TBC Leasing Partners", "HR.ge"]]
+        self.assertEqual(snap.employer_years(roles, date(2024, 1, 1)), {"banking": 1.0, "lending": 1.0})
+        self.assertEqual(snap.normalize_industry_years({"ლოჯისტიკა": 1, "ლოგისტიკა": 2}), {"logistics": 3.0})
+
     def test_georgian_and_english_aliases_and_missing_industry(self):
         self.assertEqual(snap.normalize_industry_years({"ტექნოლოგიები": 1, "software": 2, "n/a": 1}),
                          {"technology": 3.0})
