@@ -279,6 +279,21 @@ class JobMatchEndpointTests(SnapshotTestBase):
         post.assert_called_once()
 
     @mock.patch("app.job_matching.aggregator.requests.post")
+    def test_impression_identity_validation_and_batch(self, post):
+        url = "/api/me/job-matches/impressions/"
+        self.assertEqual(APIClient().post(url).status_code, 401)
+        for tokens in ([], ["a"] * 31, ["x" * 513], None, [42]):
+            self.assertEqual(self.client.post(url, {"tokens": tokens}, format="json").status_code, 400)
+        post.assert_not_called()
+        post.return_value = fake_response(200, {"accepted": True})
+        result = self.client.post(url, {"tokens": ["a", "a"], "userId": "someone"}, format="json")
+        self.assertEqual(result.json(), {"accepted": True})
+        self.assertEqual(post.call_args.kwargs["json"], {"userId": str(self.user.pk), "tokens": ["a"]})
+        self.assertTrue(post.call_args.args[0].endswith("/internal/job-matches/impressions"))
+        post.return_value = fake_response(400, {})
+        self.assertEqual(self.client.post(url, {"tokens": ["bad"]}, format="json").status_code, 400)
+
+    @mock.patch("app.job_matching.aggregator.requests.post")
     def test_view_missing_job(self, post):
         post.return_value = fake_response(404, {})
         self.assertEqual(self.client.post("/api/me/job-matches/456/view/").status_code, 404)
@@ -299,6 +314,7 @@ class JobMatchEndpointTests(SnapshotTestBase):
         self.assertEqual(post.call_args.kwargs["timeout"], 10)
         self.assertEqual(body["userId"], str(self.user.pk))
         self.assertEqual(body["limit"], 300)
+        self.assertIs(body["includeImpressions"], True)
         self.assertIs(type(body["limit"]), int)
         self.assertEqual(body["scope"], "worldwide")
         self.assertEqual(body["skills"], ["seo"])

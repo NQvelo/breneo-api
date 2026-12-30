@@ -62,7 +62,7 @@ def _post(path: str, body: dict, timeout: float) -> AggregatorResponse:
 
 
 def fetch_job_matches(snapshot: dict, scope: str, limit: int, timeout: float) -> AggregatorResponse:
-    body = {**snapshot, "scope": scope, "limit": int(limit)}
+    body = {**snapshot, "scope": scope, "limit": int(limit), "includeImpressions": True}
     return _post("/internal/job-matches", body, timeout)
 
 
@@ -78,3 +78,7 @@ def fetch_job_match_search(snapshot: dict, filters: dict, limit: int, timeout: f
 
 def record_job_view(user_id: int, job_id: int, timeout: float) -> AggregatorResponse:
     return _post("/internal/job-matches/view", {"userId": str(user_id), "jobId": job_id}, timeout)
+
+
+def record_impressions(user_id: int, tokens: list[str]) -> AggregatorResponse:
+    return _post("/internal/job-matches/impressions", {"userId": str(user_id), "tokens": tokens}, 3)

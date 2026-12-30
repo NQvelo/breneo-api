@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .accounts import is_candidate
-from .aggregator import AggregatorError, fetch_job_match, fetch_job_match_search, fetch_job_matches, record_job_view
+from .aggregator import AggregatorError, fetch_job_match, fetch_job_match_search, fetch_job_matches, record_impressions, record_job_view
 from .snapshot import build_user_snapshot
 
 SCOPES = ("georgia", "worldwide")
@@ -147,3 +147,22 @@ class MeJobViewEvent(_JobMatchView):
         if result.status_code != 200 or not isinstance(result.data, dict):
             return _unavailable()
         return Response({"recorded": result.data.get("recorded") is True})
+
+
+class MeMatchImpressions(_JobMatchView):
+    """Forward only server-issued card tokens for the authenticated candidate."""
+
+    def post(self, request):
+        tokens = request.data.get("tokens") if isinstance(request.data, dict) else None
+        if (not isinstance(tokens, list) or not 1 <= len(tokens) <= 30
+                or any(not isinstance(item, str) or not 1 <= len(item) <= 512 for item in tokens)):
+            return Response({"error": "Invalid cards."}, status=400)
+        try:
+            result = record_impressions(request.user.pk, list(dict.fromkeys(tokens)))
+        except AggregatorError:
+            return _unavailable()
+        if result.status_code == 400:
+            return Response({"error": "Invalid or expired cards."}, status=400)
+        if result.status_code != 200 or not isinstance(result.data, dict):
+            return _unavailable()
+        return Response({"accepted": result.data.get("accepted") is True})

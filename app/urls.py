@@ -86,7 +86,7 @@ from .atom_views import (
     ProfessionNextAtomView,
 )
 from .ats.views import MyResumeView, ResumeMatchView, ResumeParseView
-from .job_matching.views import MeJobMatchDetailView, MeJobMatchListView, MeJobMatchSearchView, MeJobViewEvent
+from .job_matching.views import MeJobMatchDetailView, MeJobMatchListView, MeJobMatchSearchView, MeJobViewEvent, MeMatchImpressions
 from django.conf import settings
 from django.conf.urls.static import static
 
@@ -229,6 +229,7 @@ urlpatterns = [
     ),
     # ----------- Job matches (scored by the job aggregator) -----------
     path("api/me/job-matches/", MeJobMatchListView.as_view(), name="me-job-matches"),
+    path("api/me/job-matches/impressions/", MeMatchImpressions.as_view(), name="me-match-impressions"),
     path("api/me/job-matches/search/", MeJobMatchSearchView.as_view(), name="me-job-match-search"),
     path("api/me/job-matches/<int:job_id>/view/", MeJobViewEvent.as_view(), name="me-job-view"),
     path("api/me/job-matches/<int:job_id>/", MeJobMatchDetailView.as_view(), name="me-job-match-detail"),
