@@ -191,6 +191,24 @@ class SnapshotTests(SnapshotTestBase):
         )
         self.assertEqual(snap.normalize_industry_years([{"tag": "Gov", "years": -1}]), {})
 
+    def test_industry_years_merge_and_explicit_value_wins(self):
+        user = make_candidate("sector@example.com")
+        for name in ("სს თიბისი ბანკი", "Bank of Georgia"):
+            WorkExperience.objects.create(user=user, job_title="Analyst", company=name,
+                                          start_date=date(2021, 1, 1), end_date=date(2023, 1, 1))
+        data = snap.build_user_snapshot(user.pk)
+        self.assertEqual(data["industryYears"], {"banking": 2.0})
+        self.assertNotIn("Bank of Georgia", str(data))
+        UserIndustryProfile.objects.create(user=user, industry_years_json={"საბანკო სექტორი": 3, "unknown": 4},
+                                           updated_at=timezone.now())
+        self.assertEqual(snap.build_user_snapshot(user.pk)["industryYears"], {"banking": 3.0})
+
+    def test_georgian_and_english_aliases_and_missing_industry(self):
+        self.assertEqual(snap.normalize_industry_years({"ტექნოლოგიები": 1, "software": 2, "n/a": 1}),
+                         {"technology": 3.0})
+        self.assertEqual(snap.employer_years([dict(company="Unknown", start_date=None, end_date=None,
+                                                  is_current=True)], date.today()), {})
+
     def test_languages_from_resume(self):
         user = make_candidate("lang@example.com")
         UserResume.objects.create(

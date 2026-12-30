@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from django.core.cache import caches
 
+from .industry_catalog import canonical, company_industry
+
 TBILISI = ZoneInfo("Asia/Tbilisi")
 SNAPSHOT_CACHE_ALIAS = "job_match_snapshots"
 SNAPSHOT_TTL_SECONDS = 5 * 60
@@ -36,7 +38,7 @@ def snapshot_cache():
 
 
 def snapshot_cache_key(user_id) -> str:
-    return f"job-match-snapshot:v2:{user_id}"
+    return f"job-match-snapshot:v3:{user_id}"
 
 
 def invalidate_user_snapshot(user_id) -> None:
@@ -51,12 +53,13 @@ def build_user_snapshot(user_id) -> dict:
     if cached is not None:
         return cached
 
+    roles = _work_roles(user_id)
     profile = {
         "skills": _skills(user_id),
-        "industryYears": _industry_years(user_id),
+        "industryYears": _industry_years(user_id, roles),
         "languages": _languages(user_id),
     }
-    profile.update(_seniority_and_years(user_id))
+    profile.update(_seniority_and_years(roles))
 
     snapshot = {"userId": str(user_id), "profileVersion": profile_version(profile), **profile}
     cache.set(key, snapshot, SNAPSHOT_TTL_SECONDS)
@@ -163,14 +166,17 @@ def pick_title_role(roles):
     return max(roles, key=key("end_date", "start_date"))
 
 
-def _seniority_and_years(user_id) -> dict:
+def _work_roles(user_id):
     from app.models import WorkExperience
 
-    roles = list(
+    return list(
         WorkExperience.objects.filter(user_id=user_id).values(
-            "id", "job_title", "start_date", "end_date", "is_current"
+            "id", "job_title", "company", "start_date", "end_date", "is_current"
         )
     )
+
+
+def _seniority_and_years(roles) -> dict:
     if not roles:
         return {"seniority": SENIORITY_UNKNOWN, "yearsExperienceTotal": None}
 
@@ -193,7 +199,7 @@ def _to_years(value) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return number if math.isfinite(number) else None
+    return number if math.isfinite(number) and number > 0 else None
 
 
 def normalize_industry_years(raw) -> dict[str, float]:
@@ -208,7 +214,7 @@ def normalize_industry_years(raw) -> dict[str, float]:
     for tag, years in pairs:
         if not isinstance(tag, str):
             continue
-        name = _collapse(tag).lower()
+        name = canonical(tag)
         number = _to_years(years)
         if not name or number is None:
             continue
@@ -216,7 +222,29 @@ def normalize_industry_years(raw) -> dict[str, float]:
     return {tag: round(years, 2) for tag, years in sorted(totals.items()) if years > 0}
 
 
-def _industry_years(user_id) -> dict[str, float]:
+def employer_years(roles, today: date) -> dict[str, float]:
+    """Merge concurrent work intervals per known sector without transmitting employer names."""
+    intervals = {}
+    for role in roles:
+        tag = company_industry(role["company"])
+        start = role["start_date"]
+        end = today if role["is_current"] else role["end_date"]
+        if tag and start and end and start < min(today, end):
+            intervals.setdefault(tag, []).append((start, min(today, end)))
+    result = {}
+    for tag, ranges in intervals.items():
+        counted_until = date.min
+        days = 0
+        for start, end in sorted(ranges):
+            days += max(0, (end - max(start, counted_until)).days)
+            counted_until = max(counted_until, end)
+        years = round(days / 365.25, 2)
+        if years > 0:
+            result[tag] = years
+    return result
+
+
+def _industry_years(user_id, roles) -> dict[str, float]:
     from app.models import UserIndustryProfile
 
     raw = (
@@ -224,7 +252,8 @@ def _industry_years(user_id) -> dict[str, float]:
         .values_list("industry_years_json", flat=True)
         .first()
     )
-    return normalize_industry_years(raw)
+    # Explicit years win. Only fill missing sectors from recognized employers.
+    return employer_years(roles, tbilisi_today()) | normalize_industry_years(raw)
 
 
 def resume_languages(data) -> list[str]:
